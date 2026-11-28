@@ -2,11 +2,12 @@
 import {graphicsSettings,qualityMaterial} from './graphics-settings.js';
 import {createBlenderPack} from './blender-pack.js';
 import {createGripGeometry} from './hand-grip.js';
+import {createCharacterRenderLod} from './character-render-lod.js';
 // The public pivots match the gameplay rig; collision shapes and unit statistics are untouched.
 export function createCharacters(T,art) {
     const blender=createBlenderPack(T);
     const cache = new Map(), materials = new Map();
-    const compactLofts=new WeakMap(),compactGeometry=new WeakMap(),sourceGeometry=new WeakMap();
+    const compactLofts=new WeakMap(),compactGeometry=new WeakMap(),sourceGeometry=new WeakMap(),renderGeometry=new WeakMap();
     const hairCanvas=document.createElement('canvas');hairCanvas.width=hairCanvas.height=512;
     const hairContext=hairCanvas.getContext('2d');
     hairContext.fillStyle='#d6cbc0';hairContext.fillRect(0,0,512,512);
@@ -80,6 +81,18 @@ export function createCharacters(T,art) {
             const source=sourceGeometry.get(node);
             if(source)node.geometry=low?lowGeometry(source):source;
         });
+    }
+    function firstPersonPart(node){
+        const source=sourceGeometry.get(node);
+        if(!source||source!==node.geometry)return null;
+        if(!renderGeometry.has(source)){
+            const p=source.parameters,rings=compactLofts.get(source);
+            const lod=rings?createCharacterRenderLod(T,source,16,rings.length-1):
+                source.type==='SphereGeometry'&&p.widthSegments===16?
+                    createCharacterRenderLod(T,source,p.widthSegments,p.heightSegments,true):null;
+            renderGeometry.set(source,lod);
+        }
+        return renderGeometry.get(source);
     }
     function mesh(parent,g,m,pos=[0,0,0],scale=[1,1,1],name='Detail') {
         const n=new T.Mesh(g,m);n.name=name;n.position.set(...pos);n.scale.set(...scale);n.castShadow=n.receiveShadow=true;
@@ -252,7 +265,7 @@ export function createCharacters(T,art) {
         for(const z of [-1.65,0,1.65])mesh(root,geo('hoop',()=>new T.TorusGeometry(1,.025,6,32)),gold,[0,4.5,z],[1.83,1.46,1],'BalloonHoop');
     }
     function setFaction(u,color){blender.updatePendingFaction(u.mesh,color);u.mesh.traverse(n=>{if(n.userData.characterFaction)n.material=mat('cloth',color);});}
-    return {build,setFaction,applyQuality,
+    return {build,setFaction,applyQuality,firstPersonPart,
         compactPart:node=>sourceGeometry.has(node)?lowGeometry(sourceGeometry.get(node)):node.geometry,
         get ready(){return ready;},configureTextures,atlas:null,tiles};
 }

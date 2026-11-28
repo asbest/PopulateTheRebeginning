@@ -6111,7 +6111,7 @@ const PathWorker = {
     }
 };
 
-const CharacterBatches=createCharacterBatches(THREE,state,getSurfaceHeight,()=>CritterManager,Characters.compactPart);
+const CharacterBatches=createCharacterBatches(THREE,state,getSurfaceHeight,()=>CritterManager,Characters.compactPart,Characters.firstPersonPart);
 const SceneIndex=createSceneIndex();
 const StaticTransforms=createStaticTransforms(SceneIndex);
 const LodVisibility=createLodVisibility(THREE,state,SceneIndex,StaticTransforms);

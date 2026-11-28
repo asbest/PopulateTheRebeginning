@@ -4,6 +4,7 @@ import {createInstanceWriter} from '../art/instance-writer.js';
 import {createBoxInstances} from '../art/box-instances.js';
 import {createShadowCache} from '../art/shadow-cache.js';
 import {copyWindBase,windPhaseUniform,writeWindBase} from '../art/vegetation-wind.js';
+import {characterRenderError,createCharacterRenderLod} from '../art/character-render-lod.js';
 
 const windBase=new Float32Array(3),petalBase=new Float32Array(6),time={value:0},wind=windPhaseUniform(T,time);
 for(const [x,z] of [[0,0],[-95.75,34.125],[500.25,-780.375]]){
@@ -17,6 +18,24 @@ for(const [x,z] of [[0,0],[-95.75,34.125],[500.25,-780.375]]){
     }
 }
 console.log('PASS precomputed vegetation phases retain the original bend at different positions and times');
+
+const rigSphere=new T.SphereGeometry(1,16,12),sourceIndex=rigSphere.index;
+const rigLod=createCharacterRenderLod(T,rigSphere,16,12,true);
+assert.equal(rigLod.geometry.index.count/3,80);
+assert.equal(rigLod.savedTriangles,272);
+assert.equal(rigSphere.index,sourceIndex);
+for(const name of ['position','normal','uv'])assert.equal(rigLod.geometry.attributes[name],rigSphere.attributes[name]);
+assert(rigLod.error>.04&&rigLod.error<.13);
+const rigView=new T.Matrix4(),rigWorld=new T.Matrix4(),rigCenter=rigSphere.boundingSphere.center;
+function screenError(x,z){
+    rigWorld.makeScale(2,1,.5).setPosition(x,0,z);
+    return characterRenderError(rigView,rigWorld,rigCenter,1,500,.1,rigLod.error);
+}
+assert(screenError(0,-10)>.7);
+assert(screenError(0,-200)<.7);
+assert(screenError(20,-10)>screenError(0,-10));
+assert.equal(screenError(0,-2),Infinity);
+console.log('PASS subpixel character mesh reduction shares authored attributes and rejects near-plane or oversized error');
 
 const writer=createInstanceWriter(T),mesh=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial(),8);
 const matrix=new T.Matrix4().makeTranslation(.123456789,2,3),color=new T.Color(.1,.2,.3);

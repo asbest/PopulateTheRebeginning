@@ -1,8 +1,9 @@
 import {createInstanceWriter} from './instance-writer.js';
 import {CHARACTER_SHADOW_LAYER,createCharacterShadowProxy} from './character-shadow-proxy.js';
+import {characterRenderError} from './character-render-lod.js';
 // Draw the original, fully animated meshes as instances. The rig, collision
 // bodies, weapon pivots and raycast geometry remain authoritative and intact.
-export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compactPart=node=>node.geometry){
+export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compactPart=node=>node.geometry,firstPersonPart=()=>null){
     const hiddenLayer=31,buckets=new Map(),materials=new Map(),records=new WeakMap(),parts=new WeakMap(),masked=new Map();
     const writer=createInstanceWriter(T);
     const shadowProxy=createCharacterShadowProxy(T,writer);
@@ -12,10 +13,10 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     const shadowProfiles={low:[20,24],medium:[18,10],high:[45,40],ultra:[60,56]};
     const shadowDistances=[],simplifiedCasters=[],partialShadowBatches=[],empty=[];
     const smallDetails=new Set(['Eye','Iris','UpperEyelid','Brow','Earring','NoseBridge','NoseTip','Mouth','BraidBead','Thumb','RitualBeads','MaskEyeSlit']);
-    let scene,blob,shadowMap,frame=0,lodPrepared=false,shadowVisibility;
-    const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,ms:0,fallback:false};
+    let scene,blob,shadowMap,frame=0,lodPrepared=false,shadowVisibility,focalPixels;
+    const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,ms:0,fallback:false};
     state.characterBatchStats=stats;
-    const api={uploads:writer.stats,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
+    const api={uploads:writer.stats,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
     const textureKeys=['map','normalMap','roughnessMap','metalnessMap','alphaMap','aoMap','bumpMap','emissiveMap'];
     function restore(){
         for(const [part,mask]of masked)part.layers.mask=mask;
@@ -89,7 +90,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         return api.enabled&&api.crowdDetail&&!state.isFPV&&stats.visibleUnits>=15&&
             !state.selectedUnits.includes(unit)&&!unit.isShaman&&!unit.isVehicle&&projectedHeight(unit)<22;
     }
-    function collect(node,shadow,healthBar=false,detail=0,compact=false){
+    function collect(node,shadow,healthBar=false,detail=0,compact=false,subpixel=false){
         if(!node.visible)return;
         if(detail&&(smallDetails.has(node.name)||detail===2&&node.isLOD&&node.name.startsWith('Blender detail LOD character/'))){
             node.traverse(maskPart);
@@ -97,8 +98,20 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         }
         if(node.isLOD){if(!lodPrepared||node.autoUpdate)node.update(state.camera);else stats.lodChecksAvoided++;}
         if(eligible(node,healthBar)){
-            const mk=materialKey(node.material),cast=node.castShadow,geometry=compact?compactPart(node):node.geometry;
+            const mk=materialKey(node.material),cast=node.castShadow;
+            let geometry=compact?compactPart(node):node.geometry;
             let part=parts.get(node);
+            if(subpixel&&(!shadow||!cast)){
+                const lod=firstPersonPart(node);
+                if(lod){
+                    const {center,radius}=geometry.boundingSphere,{camera}=state;
+                    const limit=part?.geometry===lod.geometry ? .7 : .55;
+                    if(characterRenderError(camera.matrixWorldInverse,node.matrixWorld,center,radius,focalPixels,camera.near,lod.error)<=limit){
+                        geometry=lod.geometry;
+                        stats.meshLodParts++;stats.meshLodSavedTriangles+=lod.savedTriangles;
+                    }
+                }
+            }
             if(!part||part.geometry!==geometry||part.mk!==mk||part.cast!==cast||part.receive!==node.receiveShadow||part.order!==node.renderOrder){
                 part={geometry,mk,cast,receive:node.receiveShadow,order:node.renderOrder,
                     key:geometry.uuid+'|'+mk+'|'+cast+'|'+node.receiveShadow+'|'+node.renderOrder};parts.set(node,part);
@@ -116,7 +129,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             }else b.items.push(node);
             b.used=frame;stats.parts++;
         }else if(!shadow&&node.isMesh)suppressShadow(node);
-        for(const child of node.children)collect(child,shadow,false,detail,compact);
+        for(const child of node.children)collect(child,shadow,false,detail,compact,subpixel);
     }
     function suppressShadow(part){
         if(!part.castShadow)return;
@@ -159,7 +172,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         partialShadowBatches.length=0;
         for(const b of buckets.values()){b.items.length=0;b.shadowCount=0;b.compact=false;if(b.mesh)b.mesh.visible=false;}
         if(blob){blob.count=0;blob.visible=false;}
-        Object.assign(stats,{parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0});
+        Object.assign(stats,{parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0});
         const animals=wildlife(),bunnies=animals?.bunnies||empty,birds=animals?.birds||empty;
         const tier=state.graphicsQuality?.tier||'high';
         const medium=tier==='medium';
@@ -174,6 +187,8 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             const worldIsIdentity=scene.matrixWorld.equals(identity);
             inverse.copy(scene.matrixWorld).invert();
             projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);
+            const viewport=state.renderer.domElement,projectionScale=state.camera.projectionMatrix.elements;
+            focalPixels=.5*Math.max(viewport.width*Math.abs(projectionScale[0]),viewport.height*Math.abs(projectionScale[5]));
             const focus=state.isFPV?state.camera.position:state.cameraLookAt;
             const detailLimit=(state.camera.isOrthographicCamera&&tier!=='ultra'||firstPerson)
                 ?(medium?56:30)*Math.max(1,state.renderer.getPixelRatio()):0;
@@ -215,6 +230,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 const detail=canSimplify?(pixels<(medium?31:23)?2:pixels<=detailLimit?1:0):0;
                 const compact=medium&&canSimplify&&pixels<95;
                 const distanceSq=dx*dx+dz*dz;
+                const subpixel=firstPerson&&tier==='high'&&api.firstPersonMeshLod&&canSimplify&&pixels<140&&distanceSq>12**2;
                 const detailed=animal||api.fullShadows||state.renderer.shadowMap.enabled&&distanceSq<=shadowRangeSq&&
                     (firstPerson?(inView?pixels>=29:distanceSq<=100):pixels>=29);
                 const proxy=detailed&&(medium||firstPerson&&api.firstPersonShadowProxy)&&!api.fullShadows&&!animal&&
@@ -228,7 +244,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 }
                 if(detail||compact)stats.simplifiedUnits++;
                 if(animal)collect(u.mesh,true);
-                else for(const root of [u.torso,u.legL,u.legR,u.airshipVisual])if(root)collect(root,detailed&&!proxy,false,detail,compact);
+                else for(const root of [u.torso,u.legL,u.legR,u.airshipVisual])if(root)collect(root,detailed&&!proxy,false,detail,compact,subpixel);
                 // Preserve the original billboard transforms, fill scales and faction colors.
                 // Warm both instance shaders even when the starting units are at full health.
                 if(u.hpGroup&&(u.hpGroup.visible||api.warming)){

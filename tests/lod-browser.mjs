@@ -137,6 +137,23 @@ try{
   const proxyShadows=shadowDraws(true),proxyParts=characters.stats.shadowProxyParts;
   if(!proxyParts||!proxyShadows.calls||proxyShadows.calls>=reducedShadows.calls||proxyShadows.triangles>=reducedShadows.triangles)
    throw Error('FPV silhouettes did not improve the shadow pass '+JSON.stringify({reducedShadows,proxyShadows,proxyParts}));
+  const trackedGeometry=new Map();
+  for(const unit of state.units)unit.mesh.traverse(node=>{if(node.isMesh)trackedGeometry.set(node,node.geometry);});
+  characters.firstPersonMeshLod=false;render();
+  const originalCharacterDraws=measureLandscapeDraws(renderer,state.scene,state.camera,render),originalCharacters=pixels();
+  characters.firstPersonMeshLod=true;render();
+  const reducedCharacterDraws=measureLandscapeDraws(renderer,state.scene,state.camera,render),reducedCharacters=pixels();
+  let charactersChanged=0;
+  for(let i=0;i<originalCharacters.length;i+=4){
+   if(Math.max(Math.abs(originalCharacters[i]-reducedCharacters[i]),Math.abs(originalCharacters[i+1]-reducedCharacters[i+1]),
+      Math.abs(originalCharacters[i+2]-reducedCharacters[i+2]))>12)charactersChanged++;
+  }
+  const characterLod={before:originalCharacterDraws.main.characters,after:reducedCharacterDraws.main.characters,
+   saved:characters.stats.meshLodSavedTriangles,parts:characters.stats.meshLodParts,pixelError:charactersChanged/(originalCharacters.length/4)};
+  if(!characterLod.parts||characterLod.after.triangles>=characterLod.before.triangles||characterLod.pixelError>.005||
+     originalCharacterDraws.shadows.characters.triangles!==reducedCharacterDraws.shadows.characters.triangles)
+   throw Error('FPV character meshes did not preserve detail/shadows or reduce triangles '+JSON.stringify(characterLod));
+  for(const [node,geometry] of trackedGeometry)if(node.geometry!==geometry)throw Error('FPV character LOD changed the authoritative meshes');
   const silhouettes=state.scene.getObjectByName('Animated character shadow silhouettes');
   const beforePose=silhouettes.instanceMatrix.version;
   for(const unit of state.units)if(unit.type==='warrior')unit.armR.rotation.x+=.4;
@@ -147,13 +164,13 @@ try{
   quadrants.enabled=true;render();const culledAfterTurn=cover().grass.triangles;
   if(culledAfterTurn>=grassAfterTurn)throw Error('Grass culling did not update during movement and rotation');
   setGraphicsQuality('ultra');render();
-  if(grass.stats.visibleSavedTriangles||flowers.stats.blooms||quadrants.stats.culledInstances||characters.stats.shadowProxyParts)
+  if(grass.stats.visibleSavedTriangles||flowers.stats.blooms||quadrants.stats.culledInstances||characters.stats.shadowProxyParts||characters.stats.meshLodParts)
    throw Error('Ultra first-person detail was reduced');
   return {full,reduced,stats,pixelError,originalImage,optimizedImage,fpvFull,fpvReduced,fpvPixelError,fpvStats,fpvOriginalImage,fpvOptimizedImage,physicsUnchanged:true,
    firstPersonCover:{grass:[unoptimized.grass.triangles,optimized.grass.triangles],flowers:[unoptimized.flowers.triangles,optimized.flowers.triangles],coverError},
    firstPersonShadows:{original:originalShadows,reduced:reducedShadows,proxy:proxyShadows,proxyParts},
    grassCulling:{before:optimized.grass,after:culledGrass,...grassCulling,cullingChanges,grassAfterTurn,culledAfterTurn},
-   trees:{before:unbatchedTrees,after:batchedTrees,treePixelError},
+   trees:{before:unbatchedTrees,after:batchedTrees,treePixelError},characterLod,
    textureScan:{roots:textureRoots.length,chunks:nearChunks.length}};
  });
  await fs.mkdir(new URL('../test-results/',import.meta.url),{recursive:true});
