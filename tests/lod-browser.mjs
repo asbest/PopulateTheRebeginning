@@ -138,6 +138,20 @@ try{
   const proxyShadows=shadowDraws(true),proxyParts=characters.stats.shadowProxyParts;
   if(!proxyParts||!proxyShadows.calls||proxyShadows.calls>=reducedShadows.calls||proxyShadows.triangles>=reducedShadows.triangles)
    throw Error('FPV silhouettes did not improve the shadow pass '+JSON.stringify({reducedShadows,proxyShadows,proxyParts}));
+  characters.firstPersonCull=false;render();
+  const allPartsDraws=measureLandscapeDraws(renderer,state.scene,state.camera,render),allPartsPixels=pixels();
+  characters.firstPersonCull=true;render();
+  const edgeDraws=measureLandscapeDraws(renderer,state.scene,state.camera,render),edgePixels=pixels();
+  let edgeChanges=0;
+  for(let i=0;i<allPartsPixels.length;i+=4){
+   if(Math.max(Math.abs(allPartsPixels[i]-edgePixels[i]),Math.abs(allPartsPixels[i+1]-edgePixels[i+1]),
+      Math.abs(allPartsPixels[i+2]-edgePixels[i+2]))>12)edgeChanges++;
+  }
+  const characterCulling={before:allPartsDraws.main.characters,after:edgeDraws.main.characters,
+   parts:characters.stats.offscreenParts,pixelError:edgeChanges/(allPartsPixels.length/4)};
+  if(!characterCulling.parts||characterCulling.after.triangles>=characterCulling.before.triangles||characterCulling.pixelError>.005||
+     allPartsDraws.shadows.characters.triangles!==edgeDraws.shadows.characters.triangles)
+   throw Error('FPV character culling changed visible meshes or shadows '+JSON.stringify(characterCulling));
   const trackedGeometry=new Map();
   for(const unit of state.units)unit.mesh.traverse(node=>{if(node.isMesh)trackedGeometry.set(node,node.geometry);});
   characters.firstPersonMeshLod=false;render();
@@ -165,13 +179,13 @@ try{
   quadrants.enabled=true;render();const culledAfterTurn=cover().grass.triangles;
   if(culledAfterTurn>=grassAfterTurn)throw Error('Grass culling did not update during movement and rotation');
   setGraphicsQuality('ultra');render();
-  if(grass.stats.visibleSavedTriangles||flowers.stats.blooms||quadrants.stats.culledInstances||characters.stats.shadowProxyParts||characters.stats.meshLodParts)
+  if(grass.stats.visibleSavedTriangles||flowers.stats.blooms||quadrants.stats.culledInstances||characters.stats.shadowProxyParts||characters.stats.meshLodParts||characters.stats.offscreenParts)
    throw Error('Ultra first-person detail was reduced');
   return {full,reduced,stats,pixelError,originalImage,optimizedImage,fpvFull,fpvReduced,fpvPixelError,fpvStats,fpvOriginalImage,fpvOptimizedImage,physicsUnchanged:true,
    firstPersonCover:{grass:[unoptimized.grass.triangles,optimized.grass.triangles],flowers:[unoptimized.flowers.triangles,optimized.flowers.triangles],coverError},
    firstPersonShadows:{original:originalShadows,reduced:reducedShadows,proxy:proxyShadows,proxyParts},
    grassCulling:{before:optimized.grass,after:culledGrass,...grassCulling,cullingChanges,grassAfterTurn,culledAfterTurn},
-   trees:{before:unbatchedTrees,after:batchedTrees,treePixelError},characterLod,
+   trees:{before:unbatchedTrees,after:batchedTrees,treePixelError},characterLod,characterCulling,
    textureScan:{roots:textureRoots.length,chunks:nearChunks.length}};
  });
  await fs.mkdir(new URL('../test-results/',import.meta.url),{recursive:true});

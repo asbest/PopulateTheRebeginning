@@ -9,14 +9,14 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     const shadowProxy=createCharacterShadowProxy(T,writer);
     const inverse=new T.Matrix4(),matrix=new T.Matrix4(),color=new T.Color(),dummy=new T.Object3D();
     const identity=new T.Matrix4();
-    const frustum=new T.Frustum(),projection=new T.Matrix4(),sphere=new T.Sphere();
+    const frustum=new T.Frustum(),projection=new T.Matrix4(),sphere=new T.Sphere(),partBounds=new T.Sphere();
     const shadowProfiles={low:[20,24],medium:[18,10],high:[45,40],ultra:[60,56]};
     const shadowDistances=[],simplifiedCasters=[],partialShadowBatches=[],empty=[];
     const smallDetails=new Set(['Eye','Iris','UpperEyelid','Brow','Earring','NoseBridge','NoseTip','Mouth','BraidBead','Thumb','RitualBeads','MaskEyeSlit']);
     let scene,blob,shadowMap,frame=0,lodPrepared=false,shadowVisibility,focalPixels;
-    const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,ms:0,fallback:false};
+    const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0,ms:0,fallback:false};
     state.characterBatchStats=stats;
-    const api={uploads:writer.stats,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
+    const api={uploads:writer.stats,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,firstPersonCull:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
     const textureKeys=['map','normalMap','roughnessMap','metalnessMap','alphaMap','aoMap','bumpMap','emissiveMap'];
     function restore(){
         for(const [part,mask]of masked)part.layers.mask=mask;
@@ -90,14 +90,28 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         return api.enabled&&api.crowdDetail&&!state.isFPV&&stats.visibleUnits>=15&&
             !state.selectedUnits.includes(unit)&&!unit.isShaman&&!unit.isVehicle&&projectedHeight(unit)<22;
     }
-    function collect(node,shadow,healthBar=false,detail=0,compact=false,subpixel=false){
+    function outsideView(node){
+        if(!node.frustumCulled||node.material.displacementMap||frustum.intersectsObject(node))return false;
+        const m=node.matrixWorld.elements,source=node.geometry.boundingSphere;
+        // Affine shear can stretch farther than Three's longest-column bound.
+        partBounds.center.copy(source.center).applyMatrix4(node.matrixWorld);
+        partBounds.radius=source.radius*Math.sqrt(m[0]**2+m[1]**2+m[2]**2+m[4]**2+m[5]**2+m[6]**2+m[8]**2+m[9]**2+m[10]**2);
+        return !frustum.intersectsSphere(partBounds);
+    }
+    function collect(node,shadow,healthBar=false,detail=0,compact=false,subpixel=false,cull=false){
         if(!node.visible)return;
         if(detail&&(smallDetails.has(node.name)||detail===2&&node.isLOD&&node.name.startsWith('Blender detail LOD character/'))){
             node.traverse(maskPart);
             return;
         }
         if(node.isLOD){if(!lodPrepared||node.autoUpdate)node.update(state.camera);else stats.lodChecksAvoided++;}
-        if(eligible(node,healthBar)){
+        const canBatch=eligible(node,healthBar);
+        const needsShadow=canBatch&&node.castShadow&&shadow&&(!shadowVisibility||shadowVisibility.castsIntoShadow(node));
+        // An instance batch is never frustum culled. Retain the original
+        // per-mesh test at screen edges before adding to a shared GPU batch.
+        if(canBatch&&cull&&!needsShadow&&outsideView(node)){
+            maskPart(node);stats.offscreenParts++;
+        }else if(canBatch){
             const mk=materialKey(node.material),cast=node.castShadow;
             let geometry=compact?compactPart(node):node.geometry;
             let part=parts.get(node);
@@ -122,14 +136,14 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 healthBar,compact:false,items:[],shadowCount:0,mesh:null,capacity:0};buckets.set(key,b);}
             b.compact ||= geometry!==node.geometry;
             const end=b.items.length;
-            if(cast&&shadow&&(!shadowVisibility||shadowVisibility.castsIntoShadow(node))){
+            if(needsShadow){
                 const slot=b.shadowCount++;
                 if(slot<end)b.items[end]=b.items[slot];
                 b.items[slot]=node;
             }else b.items.push(node);
             b.used=frame;stats.parts++;
         }else if(!shadow&&node.isMesh)suppressShadow(node);
-        for(const child of node.children)collect(child,shadow,false,detail,compact,subpixel);
+        for(const child of node.children)collect(child,shadow,false,detail,compact,subpixel,cull);
     }
     function suppressShadow(part){
         if(!part.castShadow)return;
@@ -172,7 +186,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         partialShadowBatches.length=0;
         for(const b of buckets.values()){b.items.length=0;b.shadowCount=0;b.compact=false;if(b.mesh)b.mesh.visible=false;}
         if(blob){blob.count=0;blob.visible=false;}
-        Object.assign(stats,{parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0});
+        Object.assign(stats,{parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0});
         const animals=wildlife(),bunnies=animals?.bunnies||empty,birds=animals?.birds||empty;
         const tier=state.graphicsQuality?.tier||'high';
         const medium=tier==='medium';
@@ -187,6 +201,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             const worldIsIdentity=scene.matrixWorld.equals(identity);
             inverse.copy(scene.matrixWorld).invert();
             projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);
+            const cullEdges=firstPerson&&tier==='high'&&api.firstPersonCull&&state.renderer.shadowMap.type!==T.VSMShadowMap;
             const viewport=state.renderer.domElement,projectionScale=state.camera.projectionMatrix.elements;
             focalPixels=.5*Math.max(viewport.width*Math.abs(projectionScale[0]),viewport.height*Math.abs(projectionScale[5]));
             const focus=state.isFPV?state.camera.position:state.cameraLookAt;
@@ -243,8 +258,9 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                     continue;
                 }
                 if(detail||compact)stats.simplifiedUnits++;
-                if(animal)collect(u.mesh,true);
-                else for(const root of [u.torso,u.legL,u.legR,u.airshipVisual])if(root)collect(root,detailed&&!proxy,false,detail,compact,subpixel);
+                const cull=cullEdges&&frustum.planes.some(plane=>plane.distanceToPoint(sphere.center)<sphere.radius);
+                if(animal)collect(u.mesh,true,false,0,false,false,cull);
+                else for(const root of [u.torso,u.legL,u.legR,u.airshipVisual])if(root)collect(root,detailed&&!proxy,false,detail,compact,subpixel,cull);
                 // Preserve the original billboard transforms, fill scales and faction colors.
                 // Warm both instance shaders even when the starting units are at full health.
                 if(u.hpGroup&&(u.hpGroup.visible||api.warming)){
