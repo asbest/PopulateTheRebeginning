@@ -36,6 +36,7 @@ try{
         window.stopTestPresentation=()=>{
             window.requestAnimationFrame=callback=>callback.name==='animate'?0:schedule(callback);
         };
+        gameTestAPI.TerrainStream.disable('fixed benchmark terrain');
     });
     if(!live)await startManualSimulation(page,98217);
     const result=await page.evaluate(async ({live,capture,scenes})=>{
@@ -65,6 +66,7 @@ try{
         state.cameraLookAt.copy(origin);updateCameraPosition();
         const passes=(CONFIG.TERRAIN.RENDER_DISTANCE*2+1)**2+1;
         for(let i=0;i<passes;i++)gameTestAPI.updateChunks();
+        if(!live&&Object.keys(state.chunks).length!==passes-1)throw Error('Fixed benchmark terrain did not finish loading');
         const units=[];
         for(let i=0;i<36;i++){
             const type=i%5===0?'firewarrior':i%5===1?'preacher':'warrior';
@@ -168,7 +170,8 @@ try{
         }
         const debug=gl.getExtension('WEBGL_debug_renderer_info');
         return {tier:state.graphicsQuality.tier,gpu:gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL||gl.RENDERER),width:gl.drawingBufferWidth,
-            height:gl.drawingBufferHeight,units:state.units.length,buildings:state.buildings.length,results};
+            height:gl.drawingBufferHeight,units:state.units.length,buildings:state.buildings.length,
+            terrainChunks:Object.keys(state.chunks).length,route:{origin:origin.toArray(),walkingStart},results};
     },{live,capture:!!images,scenes:sceneFilter?[sceneFilter]:scenes});
     if(errors.length)throw Error(errors.join('\n'));
     for(const scene of result.results){

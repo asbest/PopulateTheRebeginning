@@ -18,14 +18,15 @@ export function grassIndices(T,geometry,step){
 }
 // The narrow sides of a blade can cover less than a pixel.
 // Keep both broad faces, with the original positions, normals and wind.
-function thinGrassIndices(T,geometry){
+function thinGrassIndices(T,geometry,step=1){
  const p=geometry.attributes.position,indices=[];let thickness=0;
  for(let ring=0;ring<p.count;ring+=4){
   thickness=Math.max(thickness,Math.hypot(p.getX(ring)-p.getX(ring+3),p.getZ(ring)-p.getZ(ring+3)),
    Math.hypot(p.getX(ring+1)-p.getX(ring+2),p.getZ(ring+1)-p.getZ(ring+2)));
-  if(ring%20===16)continue;
+  const bladeRing=ring%20/4;
+  if(bladeRing===4||bladeRing%step)continue;
   for(const side of [0,2]){
-   const a=ring+side,b=a+1;indices.push(a,b,a+4,b,b+4,a+4);
+   const a=ring+side,b=a+1,next=step*4;indices.push(a,b,a+next,b,b+next,a+next);
   }
  }
  return {index:new T.Uint16BufferAttribute(indices,1),error:thickness};
@@ -46,7 +47,21 @@ export function createOverviewDetails(T,state,source=()=>null){
  const thinned=new Map();
  const lowGrass=lowGrassIndices(T);
  const stats={full:0,medium:0,far:0,savedTriangles:0,visibleSavedTriangles:0,visibleOmittedClumps:0};state.overviewDetailStats=stats;
- const api={enabled:true,stats,update,restore,release};const clip=new T.Matrix4(),frustum=new T.Frustum(),box=new T.Box3();
+ const api={enabled:true,stats,update,restore,release,firstPersonVariants};const clip=new T.Matrix4(),frustum=new T.Frustum(),box=new T.Box3();
+ function firstPersonVariants(mesh){
+  const r=records.get(mesh);
+  if(!api.enabled||!r||r.geometry!==mesh.geometry||r.positionVersion!==0)return null;
+  const levels=r.levels;
+  if(!levels.firstPerson){
+   const thin=levels[2].error;
+   levels.firstPerson=[4,2].map(step=>{
+    const reduced=thinGrassIndices(T,mesh.geometry,step);
+    reduced.error=thin+levels[step===4?1:0].error;
+    return reduced;
+   }).concat(levels[2],levels[0]);
+  }
+  return levels.firstPerson;
+ }
  function restore(){
   for(const [mesh,count] of thinned)mesh.count=count;
   thinned.clear();

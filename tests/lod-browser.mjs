@@ -111,7 +111,8 @@ try{
   render();const culledGrass=cover().grass,culledPixels=pixels(),grassCulling={...quadrants.stats};
   let cullingChanges=0;
   for(let i=0;i<culledPixels.length;i+=4)if(Math.max(...[0,1,2].map(j=>Math.abs(culledPixels[i+j]-coverAfter[i+j])))>12)cullingChanges++;
-  if(!grassCulling.culledInstances||culledGrass.triangles>=optimized.grass.triangles||cullingChanges/(culledPixels.length/4)>.005)
+  if(!grassCulling.culledInstances||!grassCulling.detailTriangles||
+     culledGrass.triangles>=optimized.grass.triangles||cullingChanges/(culledPixels.length/4)>.005)
    throw Error('FPV grass culling did not preserve the image or reduce work '+JSON.stringify({culledGrass,optimized,grassCulling,cullingChanges}));
   const textureRoots=gameTestAPI.firstPersonTextureRoots(p,18),nearChunks=textureRoots.filter(root=>root.userData.groundCover);
   if(!nearChunks.length||nearChunks.length>4||!textureRoots.includes(selected.mesh))throw Error('Unexpected first-person texture scan roots');

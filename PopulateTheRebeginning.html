@@ -6128,7 +6128,7 @@ const BakedStatics=createBakedStatics(THREE,state,SceneIndex,{chunkSize:CHUNK_SI
     waterLevel:()=>VISUAL_WATER_LEVEL});
 let TreeShadowCache;
 const GrassBatches=createGrassBatches(THREE,state,()=>groundCoverGrassGeo);
-const FirstPersonGrass=createFirstPersonGrass(THREE,state);
+const FirstPersonGrass=createFirstPersonGrass(THREE,state,OverviewDetails);
 const EffectWriter=createInstanceWriter(THREE);
 function terrainWorkerSnapshot(cx,cz){
   const x=cx*CHUNK_SIZE,z=cz*CHUNK_SIZE,half=CHUNK_SIZE/2+2;
@@ -11359,7 +11359,7 @@ async function init() {
             TerrainLod.update(camera,renderer);now=performance.now();BattleProfiler.add('terrainLod',now-previous);previous=now;
             OverviewDetails.update(camera,renderer);
             FlowerOverview.update(camera,renderer);
-            FirstPersonGrass.update(camera);
+            FirstPersonGrass.update(camera,renderer);
             now=performance.now();BattleProfiler.add('overviewDetails',now-previous);previous=now;
             if(GrassBatches.enabled||GrassBatches.stats.batches)GrassBatches.update(camera);
             CharacterBatches.update(camera===state.camera,LodVisibility);now=performance.now();BattleProfiler.add('characterBatches',now-previous);previous=now;
