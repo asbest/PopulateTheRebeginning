@@ -18,15 +18,15 @@ export function createFirstPersonGrass(T,state){
         for(const {mesh} of record.cells)if(mesh){
             mesh.parent?.remove(mesh);
             // These vertex/index attributes belong to the original mesh.
-            const base=mesh.geometry.attributes.aBasePos;
-            mesh.geometry.attributes={aBasePos:base};mesh.geometry.index=null;
+            const base=mesh.geometry.attributes.aWindBase;
+            mesh.geometry.attributes={aWindBase:base};mesh.geometry.index=null;
             mesh.geometry.dispose();mesh.dispose();
         }
         records.delete(source);
     }
 
     function prepare(chunk,layer){
-        const source=layer.mesh,g=source.geometry,base=g.attributes.aBasePos;
+        const source=layer.mesh,g=source.geometry,base=g.attributes.aWindBase;
         let r=records.get(source);
         if(r&&r.geometry===g&&r.base===base)return r;
         release(source);
@@ -64,7 +64,7 @@ export function createFirstPersonGrass(T,state){
         if(!mesh){
             const geometry=new T.BufferGeometry(),capacity=cell.indices.length;
             for(const name in r.geometry.attributes)geometry.setAttribute(name,r.geometry.attributes[name]);
-            geometry.setAttribute('aBasePos',new T.InstancedBufferAttribute(new Float32Array(capacity*3),3));
+            geometry.setAttribute('aWindBase',new T.InstancedBufferAttribute(new Float32Array(capacity*3),3));
             mesh=cell.mesh=new T.InstancedMesh(geometry,source.material,capacity);
             mesh.instanceColor=new T.InstancedBufferAttribute(new Float32Array(capacity*3),3);
             mesh.name='First-person grass quadrant';mesh.userData.landscapeKind='grass';
@@ -72,7 +72,7 @@ export function createFirstPersonGrass(T,state){
             source.parent.add(mesh);cell.dirty=true;
         }
         if(cell.dirty){
-            const bases=mesh.geometry.attributes.aBasePos;
+            const bases=mesh.geometry.attributes.aWindBase;
             for(const [j,i] of cell.indices.entries()){
                 mesh.instanceMatrix.array.set(source.instanceMatrix.array.subarray(i*16,i*16+16),j*16);
                 mesh.instanceColor.array.set(source.instanceColor.array.subarray(i*3,i*3+3),j*3);
@@ -94,7 +94,7 @@ export function createFirstPersonGrass(T,state){
         clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);
         for(const chunk of Object.values(state.chunks)){
             const layer=chunk.userData.groundCover?.grass,source=layer?.mesh;
-            if(!chunk.parent||!chunk.visible||!source?.visible||!source.count||!source.geometry.attributes.aBasePos||
+            if(!chunk.parent||!chunk.visible||!source?.visible||!source.count||!source.geometry.attributes.aWindBase||
                source.castShadow||source.receiveShadow||!source.instanceColor||!source.layers.test(camera.layers)||!frustum.intersectsObject(source))continue;
             const r=prepare(chunk,layer);
             sync(source,r);

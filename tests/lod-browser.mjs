@@ -69,6 +69,18 @@ try{
   const {measureLandscapeDraws}=await import('./art/landscape-draws.js');
   const render=()=>draw.call(renderer,state.scene,state.camera);
   const cover=()=>measureLandscapeDraws(renderer,state.scene,state.camera,render).main;
+  const scenery=gameTestAPI.SceneryBatches;
+  scenery.treeOptimization=false;render();
+  const unbatchedTrees=cover().trees,originalTrees=pixels();
+  scenery.treeOptimization=true;render();
+  const batchedTrees=cover().trees,batchedTreePixels=pixels();
+  let changedTrees=0;
+  for(let i=0;i<originalTrees.length;i+=4)
+   if(Math.max(...[0,1,2].map(c=>Math.abs(originalTrees[i+c]-batchedTreePixels[i+c])))>12)changedTrees++;
+  const treePixelError=changedTrees/(originalTrees.length/4);
+  if(!scenery.stats.treeBatches||batchedTrees.calls>=unbatchedTrees.calls||
+     batchedTrees.triangles!==unbatchedTrees.triangles||treePixelError>.005)
+   throw Error('First-person tree batching changed geometry or did not reduce draws '+JSON.stringify({unbatchedTrees,batchedTrees,treePixelError,stats:scenery.stats}));
   grass.enabled=flowers.enabled=quadrants.enabled=false;render();const unoptimized=cover(),coverBefore=pixels();
   const size=gameTestAPI.CONFIG.TERRAIN.CHUNK_SIZE,p=state.camera.position;
   const nearGrass=state.chunks[`${Math.round(p.x/size)},${Math.round(p.z/size)}`]?.userData.groundCover.grass?.mesh;
@@ -141,6 +153,7 @@ try{
    firstPersonCover:{grass:[unoptimized.grass.triangles,optimized.grass.triangles],flowers:[unoptimized.flowers.triangles,optimized.flowers.triangles],coverError},
    firstPersonShadows:{original:originalShadows,reduced:reducedShadows,proxy:proxyShadows,proxyParts},
    grassCulling:{before:optimized.grass,after:culledGrass,...grassCulling,cullingChanges,grassAfterTurn,culledAfterTurn},
+   trees:{before:unbatchedTrees,after:batchedTrees,treePixelError},
    textureScan:{roots:textureRoots.length,chunks:nearChunks.length}};
  });
  await fs.mkdir(new URL('../test-results/',import.meta.url),{recursive:true});

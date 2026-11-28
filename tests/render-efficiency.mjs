@@ -3,6 +3,20 @@ import * as T from '../vendor/three.module.js';
 import {createInstanceWriter} from '../art/instance-writer.js';
 import {createBoxInstances} from '../art/box-instances.js';
 import {createShadowCache} from '../art/shadow-cache.js';
+import {copyWindBase,windPhaseUniform,writeWindBase} from '../art/vegetation-wind.js';
+
+const windBase=new Float32Array(3),petalBase=new Float32Array(6),time={value:0},wind=windPhaseUniform(T,time);
+for(const [x,z] of [[0,0],[-95.75,34.125],[500.25,-780.375]]){
+    writeWindBase(windBase,0,x,12.25,z);copyWindBase(petalBase,1,windBase,0);
+    assert.deepEqual(petalBase.subarray(3),windBase);assert.equal(windBase[1],12.25);
+    for(const t of [0,.25,13.25,600.5]){
+        time.value=t;
+        const {x:cx,y:sx,z:nz,w:cz}=wind.value,phase=(x+z)*.5;
+        assert(Math.abs(windBase[0]*cx+windBase[2]*sx-Math.sin(t*2+phase))<1e-6);
+        assert(Math.abs(windBase[0]*nz+windBase[2]*cz-Math.cos(t*1.5+phase))<1e-6);
+    }
+}
+console.log('PASS precomputed vegetation phases retain the original bend at different positions and times');
 
 const writer=createInstanceWriter(T),mesh=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial(),8);
 const matrix=new T.Matrix4().makeTranslation(.123456789,2,3),color=new T.Color(.1,.2,.3);

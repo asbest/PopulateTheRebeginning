@@ -7,7 +7,7 @@ export function createSceneryBatches(T,state,index=null){
  const matrix=new T.Matrix4(),sphere=new T.Sphere(),point=new T.Vector3();
  const projection=new T.Matrix4(),frustum=new T.Frustum();
  const sunFrustum=new T.Frustum(),affineMaterials=new WeakMap(),ownedMaterials=new Set();
- let sunShadows=false,expandedTrees=false;
+ let sunShadows=false,expandedTrees=false,walkTreeVisibility=null;
  let scene,frame=0,cooldown=0,lastBuildings=-1,lastTerrainBuild,lastMinSavings=-1,lodPrepared=false;
  const stats={parts:0,instances:0,batches:0,uploads:0,skippedRoots:0,ms:0,fallback:false,cacheHits:0,sourceChecks:0,cacheSkippedRoots:0,reused:false,buildingInstances:0,buildingBatches:0,treeBatches:0,treeInstances:0,reason:'startup',cooldownFrames:0,potentialSavings:0,visitedRoots:0,unsupportedParts:0};
  const api={enabled:true,warming:false,cacheEnabled:true,treeOptimization:true,minSavings:64,stats,update,restore,dispose,matrixError,eligible,
@@ -56,6 +56,8 @@ export function createSceneryBatches(T,state,index=null){
    if(b.damageVisual?.visible&&b.damageVisual.parent)visit(b.damageVisual);
   }
   for(const key in state.chunks){const chunk=state.chunks[key];
+   // The original meshes stay drawn when a chunk is skipped for batching.
+   if(walkTreeVisibility&&!walkTreeVisibility.allowChunk(chunk))continue;
    for(const t of chunk.userData?.trees||[])if(t.mesh?.parent&&!t.burned)visit(t.mesh);
    if(chunk.userData?.ritualSite?.mesh?.parent)visit(chunk.userData.ritualSite.mesh);
   }
@@ -173,9 +175,12 @@ export function createSceneryBatches(T,state,index=null){
    b.items.push(r);b.dirty ||= changed;b.used=frame;stats.parts++;
   }
  }
- function update(prepared=false){
-  lodPrepared=prepared;stats.enabled=api.enabled;stats.minSavings=api.minSavings;
-  expandedTrees=api.treeOptimization&&(api.warming||!state.isFPV&&state.viewScale>=50);
+ function update(prepared=false,visibility=null){
+  const walkTrees=prepared&&state.isFPV&&state.camera?.isPerspectiveCamera&&state.graphicsQuality?.tier==='high';
+  walkTreeVisibility=walkTrees?visibility:null;
+  const minimum=walkTrees?Math.min(24,api.minSavings):api.minSavings;
+  lodPrepared=prepared;stats.enabled=api.enabled;stats.minSavings=minimum;
+  expandedTrees=api.treeOptimization&&(api.warming||walkTrees||!state.isFPV&&state.viewScale>=50);
   const start=performance.now();stats.sourceChecks=stats.cacheSkippedRoots=0;stats.reused=false;
   const viewSteady=state.camera&&lastView.equals(state.camera.matrixWorld)&&lastProjection.equals(state.camera.projectionMatrix),wasCached=cached;
   if(state.camera){lastView.copy(state.camera.matrixWorld);lastProjection.copy(state.camera.projectionMatrix);}
@@ -191,8 +196,8 @@ export function createSceneryBatches(T,state,index=null){
   if(!api.enabled||!scene){stats.reason='disabled';stats.ms=performance.now()-start;return;}
   // Sparse views use originals. Reconsider periodically or as buildings/chunks
   // arrive; skipping this optimization never suppresses a mesh or animation.
-  if(!api.warming&&viewSteady&&cooldown>0&&lastMinSavings===api.minSavings&&lastBuildings===state.buildings.length&&lastTerrainBuild===state.lastTerrainBuildAt){cooldown--;stats.reason='sparse-cooldown';stats.cooldownFrames=cooldown;stats.ms=performance.now()-start;return;}
-  cooldown=0;stats.cooldownFrames=0;lastBuildings=state.buildings.length;lastTerrainBuild=state.lastTerrainBuildAt;lastMinSavings=api.minSavings;
+  if(!api.warming&&viewSteady&&cooldown>0&&lastMinSavings===minimum&&lastBuildings===state.buildings.length&&lastTerrainBuild===state.lastTerrainBuildAt){cooldown--;stats.reason='sparse-cooldown';stats.cooldownFrames=cooldown;stats.ms=performance.now()-start;return;}
+  cooldown=0;stats.cooldownFrames=0;lastBuildings=state.buildings.length;lastTerrainBuild=state.lastTerrainBuildAt;lastMinSavings=minimum;
   if(!state.renderer?.capabilities.isWebGL2&&!state.renderer?.extensions.get('ANGLE_instanced_arrays')){api.enabled=false;stats.fallback=true;stats.reason='unsupported';stats.ms=performance.now()-start;return;}
   try{
    projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);
@@ -206,7 +211,7 @@ export function createSceneryBatches(T,state,index=null){
     savings+=b.items.length-1;if(b.items[0].node.userData.mergedBuildingStatic)buildingSavings+=b.items.length-1;
    }
    stats.potentialSavings=savings;
-   if(!api.warming&&savings<api.minSavings&&buildingSavings<8){cooldown=15;stats.reason='sparse';stats.cooldownFrames=cooldown;stats.ms=performance.now()-start;return;}
+   if(!api.warming&&savings<minimum&&buildingSavings<8){cooldown=15;stats.reason='sparse';stats.cooldownFrames=cooldown;stats.ms=performance.now()-start;return;}
    stats.reason='active';
    for(const [key,b]of buckets){
     if(b.items.length<2){if(b.mesh)b.previous.length=0;if(frame-b.used>180){b.mesh?.parent?.remove(b.mesh);b.mesh?.dispose();releaseGeometry(b);buckets.delete(key);}continue;}

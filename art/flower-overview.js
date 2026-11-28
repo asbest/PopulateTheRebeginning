@@ -49,14 +49,14 @@ export function createFlowerOverview(T,state,palette,material,prepare){
                 if(record)showOriginal(record);
                 continue;
             }
-            const bases=stem.geometry.attributes.aBasePos;
+            const bases=stem.geometry.attributes.aWindBase;
             if(!bases||!stem.count||!flowers.data.length)continue;
             if(!record){
                 // A camera sweep can expose dozens of chunks before the GPU
                 // budget has processed even one job. Leave their originals live.
                 if(!low&&!medium&&stats.pending>=MAX_PENDING_BLOOM_BATCHES)continue;
                 const geometry=new T.OctahedronGeometry(.11);
-                geometry.setAttribute('aBasePos',new T.InstancedBufferAttribute(new Float32Array(bases.array.length),3));
+                geometry.setAttribute('aWindBase',new T.InstancedBufferAttribute(new Float32Array(bases.array.length),3));
                 const mesh=new T.InstancedMesh(geometry,material(),flowers.data.length);
                 mesh.name='Overview flower blooms';
                 mesh.userData.landscapeKind='flowers';
@@ -68,8 +68,8 @@ export function createFlowerOverview(T,state,palette,material,prepare){
             }
             const mesh=record.mesh;
             if(record.matrixVersion!==stem.instanceMatrix.version||record.baseVersion!==bases.version){
-                mesh.geometry.attributes.aBasePos.array.set(bases.array);
-                mesh.geometry.attributes.aBasePos.needsUpdate=true;
+                mesh.geometry.attributes.aWindBase.array.set(bases.array);
+                mesh.geometry.attributes.aWindBase.needsUpdate=true;
                 for(let i=0;i<flowers.data.length;i++){
                     const data=flowers.data[i];
                     stem.getMatrixAt(i,matrix);

@@ -40,7 +40,7 @@ try{
    grassVarieties:new Set(grassData.map(d=>d.variety)).size,
    landmarks:stoneData.filter(d=>d.landmark).length,treeCounts:chunks.map(c=>c.userData.trees?.length||0),
    hasTreeClearing};
-  const grassMesh=covers.find(c=>c.grass?.mesh)?.grass.mesh,grassGeo=grassMesh.geometry,bases=grassGeo.attributes.aBasePos;
+  const grassMesh=covers.find(c=>c.grass?.mesh)?.grass.mesh,grassGeo=grassMesh.geometry,bases=grassGeo.attributes.aWindBase;
   const stoneMesh=covers.find(c=>c.stones?.mesh)?.stones.mesh;
   const bushMesh=covers.find(c=>c.bushes?.mesh)?.bushes.mesh;
   const vertexColors=grassGeo.attributes.color.array;

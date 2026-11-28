@@ -35,7 +35,7 @@ export function createGrassBatches(T,state,template){
                source.castShadow||source.receiveShadow||!source.frustumCulled||!source.matrixWorld.equals(identity)||
                !frustum.intersectsObject(source))continue;
             const g=source.geometry;
-            if(!g.index||!source.instanceColor||!g.attributes.aBasePos||
+            if(!g.index||!source.instanceColor||!g.attributes.aWindBase||
                ['position','normal','uv','color'].some(name=>g.attributes[name]?.count!==sourceGeometry.attributes[name]?.count||g.attributes[name]?.version!==0))continue;
             const [x,z]=key.split(',').map(Number);
             const id=[Math.floor(x/2),Math.floor(z/2),source.material.id,source.layers.mask,source.renderOrder,g.index.count].join('/');
@@ -45,7 +45,7 @@ export function createGrassBatches(T,state,template){
         for(const [id,batch] of batches)if((groups.get(id)?.length||0)<2){release(batch);batches.delete(id);}
         for(const [id,sources] of groups){
             if(sources.length<2)continue;
-            const stamp=sources.map(s=>[s.id,s.count,s.instanceMatrix.version,s.instanceColor.version,s.geometry.attributes.aBasePos.version,s.geometry.index.version].join('/')).join(':');
+            const stamp=sources.map(s=>[s.id,s.count,s.instanceMatrix.version,s.instanceColor.version,s.geometry.attributes.aWindBase.version,s.geometry.index.version].join('/')).join(':');
             let batch=batches.get(id);
             if(batch?.stamp!==stamp){
                 if(batch)release(batch);
@@ -60,11 +60,11 @@ export function createGrassBatches(T,state,template){
                 for(const source of sources){
                     mesh.instanceMatrix.array.set(source.instanceMatrix.array.subarray(0,source.count*16),offset*16);
                     colors.set(source.instanceColor.array.subarray(0,source.count*3),offset*3);
-                    bases.set(source.geometry.attributes.aBasePos.array.subarray(0,source.count*3),offset*3);
+                    bases.set(source.geometry.attributes.aWindBase.array.subarray(0,source.count*3),offset*3);
                     offset+=source.count;
                 }
                 mesh.instanceColor=new T.InstancedBufferAttribute(colors,3);
-                geometry.setAttribute('aBasePos',new T.InstancedBufferAttribute(bases,3));
+                geometry.setAttribute('aWindBase',new T.InstancedBufferAttribute(bases,3));
                 scene.add(mesh);mesh.updateMatrixWorld(true);
                 batch={mesh,stamp};batches.set(id,batch);stats.uploads++;
             }

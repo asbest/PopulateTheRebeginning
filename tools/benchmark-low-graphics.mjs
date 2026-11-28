@@ -158,11 +158,12 @@ try{
                 }
                 if(frame%6===0)await new Promise(resolve=>setTimeout(resolve,0));
             }
-            const landscape=measureLandscapeDraws(renderer,state.scene,state.camera).main;
+            const draws=measureLandscapeDraws(renderer,state.scene,state.camera);
             const total=frames.reduce((sum,value)=>sum+value,0);
-            results.push({scene,fps:+(1000*frames.length/total).toFixed(2),medianMs:quantile(frames,.5),p95Ms:quantile(frames,.95),
+            results.push({scene,frames:frames.length,fps:+(1000*frames.length/total).toFixed(2),medianMs:quantile(frames,.5),p95Ms:quantile(frames,.95),
                 cpuMedianMs:cpu.length?quantile(cpu,.5):null,triangles:quantile(triangles,.5),calls:quantile(calls,.5),
-                width:gl.drawingBufferWidth,height:gl.drawingBufferHeight,landscape,
+                width:gl.drawingBufferWidth,height:gl.drawingBufferHeight,landscape:draws.main,shadows:draws.shadows,
+                scenery:state.sceneryBatchStats?{...state.sceneryBatchStats}:null,
                 image:capture?renderer.domElement.toDataURL():null});
         }
         const debug=gl.getExtension('WEBGL_debug_renderer_info');

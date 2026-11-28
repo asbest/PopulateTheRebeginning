@@ -60,6 +60,7 @@ export function createLodVisibility(T,state,index,transforms){
  }
  return {enabled:true,stats,begin,
   allow(node){const e=owners.get(node);return !this.enabled||!e||!e.chunk.parent||e.needed;},
+  allowChunk(chunk){return !this.enabled||chunks.get(chunk)?.needed!==false;},
   castsIntoShadow(mesh){
    // Match the renderer's per-source frustum check even when the resulting
    // instance batch has no bounds of its own.

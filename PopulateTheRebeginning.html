@@ -732,6 +732,7 @@ import { createTerrainKernel } from './art/terrain-kernel.js';
 import { LANDSCAPES, CAMPAIGN_LANDSCAPES, LAVA_LEVELS } from './art/landscape-profiles.js';
 import { createTerrainStream } from './art/terrain-stream.js';
 import { createSceneryBatches } from './art/scenery-batches.js';
+import {copyWindBase,writeWindBase,windPhaseUniform} from './art/vegetation-wind.js';
 import {createBuildingBatches} from './art/building-batches.js';
 import { createShadowCache } from './art/shadow-cache.js';
 import {createTerrainLod} from './art/terrain-lod.js';
@@ -1803,6 +1804,7 @@ window.joystickVector = state.joystickVector;
 window.keyboardVector = state.keyboardVector;
 window.state = state;
 window.flowerUniforms = { uTime: { value: 0 } };
+const coverWindPhase=windPhaseUniform(THREE,window.flowerUniforms.uTime);
 window.setGraphicsQuality=function(tier='high'){
     tier=Object.hasOwn(GRAPHICS_PROFILES,tier)?tier:'high';
     const previous=state.graphicsQuality?.tier;
@@ -2984,10 +2986,10 @@ AssetCache.geos.tulipPetal.translate(0, 0.06, 0.04);
 
 function addWindShader(material) {
     material.onBeforeCompile = function(shader) {
-        shader.uniforms.uTime = window.flowerUniforms.uTime;
+        shader.uniforms.coverWindPhase = coverWindPhase;
         shader.vertexShader = `
-            attribute vec3 aBasePos;
-            uniform float uTime;
+            attribute vec3 aWindBase;
+            uniform vec4 coverWindPhase;
             ${shader.vertexShader}
         `.replace(
             `#include <project_vertex>`,
@@ -2995,10 +2997,9 @@ function addWindShader(material) {
             vec4 mvPosition = vec4( transformed, 1.0 );
             #ifdef USE_INSTANCING
                 mvPosition = instanceMatrix * mvPosition;
-                float heightFromBase = max(0.0, mvPosition.y - aBasePos.y);
-                float windOffset = aBasePos.x * 0.5 + aBasePos.z * 0.5;
-                float windX = sin(uTime * 2.0 + windOffset) * 0.05;
-                float windZ = cos(uTime * 1.5 + windOffset) * 0.05;
+                float heightFromBase = max(0.0, mvPosition.y - aWindBase.y);
+                float windX = dot(aWindBase.xz,coverWindPhase.xy) * 0.05;
+                float windZ = dot(aWindBase.xz,coverWindPhase.zw) * 0.05;
                 mvPosition.x += heightFromBase * windZ;
                 mvPosition.z -= heightFromBase * windX;
             #endif
@@ -4924,10 +4925,10 @@ function updateChunkDecorations(chunk, cx, cz) {
             const centerMatrix = new THREE.Matrix4();
             const petalMatrix = new THREE.Matrix4();
 
-            const basePosArray = stems.geometry.attributes.aBasePos.array;
-            const centerBasePosArray = (centers && centers.geometry && centers.geometry.attributes.aBasePos) ? centers.geometry.attributes.aBasePos.array : null;
-            const petalBasePosArray = (petals && petals.geometry && petals.geometry.attributes.aBasePos) ? petals.geometry.attributes.aBasePos.array : null;
-            const tulipBasePosArray = (tulips && tulips.geometry && tulips.geometry.attributes.aBasePos) ? tulips.geometry.attributes.aBasePos.array : null;
+            const basePosArray=stems.geometry.attributes.aWindBase.array;
+            const centerBasePosArray=centers?.geometry.attributes.aWindBase?.array;
+            const petalBasePosArray=petals?.geometry.attributes.aWindBase?.array;
+            const tulipBasePosArray=tulips?.geometry.attributes.aWindBase?.array;
 
             let daisyIndex = 0;
             let tulipIndex = 0;
@@ -4942,9 +4943,7 @@ function updateChunkDecorations(chunk, cx, cz) {
                 const visible = (h > WATER_LEVEL + 0.5 && h < 11.5);
                 const globalScale = visible ? 1 : 0;
 
-                basePosArray[i*3] = data.x;
-                basePosArray[i*3+1] = h;
-                basePosArray[i*3+2] = data.z;
+                basePosArray[i*3+1]=h;
 
                 dummy.position.set(data.x, h, data.z);
                 dummy.rotation.set(data.rotX, data.rotY, data.rotZ);
@@ -4960,9 +4959,7 @@ function updateChunkDecorations(chunk, cx, cz) {
 
                 if (!data.isTulip) {
                     if (centerBasePosArray) {
-                        centerBasePosArray[daisyIndex*3] = data.x;
-                        centerBasePosArray[daisyIndex*3+1] = h;
-                        centerBasePosArray[daisyIndex*3+2] = data.z;
+                        centerBasePosArray[daisyIndex*3+1]=h;
                     }
 
                     centerDummy.position.set(0, 0.4 * data.scaleFactor, 0);
@@ -4974,9 +4971,7 @@ function updateChunkDecorations(chunk, cx, cz) {
 
                     for (let j = 0; j < data.petalCount; j++) {
                         if (petalBasePosArray) {
-                            petalBasePosArray[daisyPetalIndex*3] = data.x;
-                            petalBasePosArray[daisyPetalIndex*3+1] = h;
-                            petalBasePosArray[daisyPetalIndex*3+2] = data.z;
+                            petalBasePosArray[daisyPetalIndex*3+1]=h;
                         }
 
                         const angle = (j / data.petalCount) * Math.PI * 2;
@@ -4994,9 +4989,7 @@ function updateChunkDecorations(chunk, cx, cz) {
                 } else {
                     for (let j = 0; j < data.petalCount; j++) {
                         if (tulipBasePosArray) {
-                            tulipBasePosArray[tulipPetalIndex*3] = data.x;
-                            tulipBasePosArray[tulipPetalIndex*3+1] = h;
-                            tulipBasePosArray[tulipPetalIndex*3+2] = data.z;
+                            tulipBasePosArray[tulipPetalIndex*3+1]=h;
                         }
 
                         const angle = (j / data.petalCount) * Math.PI * 2;
@@ -5014,19 +5007,19 @@ function updateChunkDecorations(chunk, cx, cz) {
             }
             if (stems && stems.count > 0 && stems.instanceMatrix) {
                 stems.instanceMatrix.needsUpdate = true;
-                if (stems.geometry.attributes.aBasePos) stems.geometry.attributes.aBasePos.needsUpdate = true;
+                if(stems.geometry.attributes.aWindBase)stems.geometry.attributes.aWindBase.needsUpdate=true;
             }
             if (centers && centers.count > 0 && centers.instanceMatrix) {
                 centers.instanceMatrix.needsUpdate = true;
-                if (centers.geometry.attributes.aBasePos) centers.geometry.attributes.aBasePos.needsUpdate = true;
+                if(centers.geometry.attributes.aWindBase)centers.geometry.attributes.aWindBase.needsUpdate=true;
             }
             if (petals && petals.count > 0 && petals.instanceMatrix) {
                 petals.instanceMatrix.needsUpdate = true;
-                if (petals.geometry.attributes.aBasePos) petals.geometry.attributes.aBasePos.needsUpdate = true;
+                if(petals.geometry.attributes.aWindBase)petals.geometry.attributes.aWindBase.needsUpdate=true;
             }
             if (tulips && tulips.count > 0 && tulips.instanceMatrix) {
                 tulips.instanceMatrix.needsUpdate = true;
-                if (tulips.geometry.attributes.aBasePos) tulips.geometry.attributes.aBasePos.needsUpdate = true;
+                if(tulips.geometry.attributes.aWindBase)tulips.geometry.attributes.aWindBase.needsUpdate=true;
             }
             for(const mesh of [stems,centers,petals,tulips])if(mesh)setFlowerBounds(mesh,dataList);
         } else if (Array.isArray(flowers)) {
@@ -5056,10 +5049,12 @@ function updateChunkDecorations(chunk, cx, cz) {
                 dummy.scale.setScalar(visible?d.scale:0);
                 if(vegetated)dummy.scale.y*=d.height;
                 dummy.updateMatrix();layer.mesh.setMatrixAt(i,dummy.matrix);
-                const base=layer.mesh.geometry.attributes.aBasePos;
-                if(base){base.setXYZ(i,d.x,h,d.z);base.needsUpdate=true;}
+                const base=layer.mesh.geometry.attributes.aWindBase;
+                if(base)base.setY(i,h);
             }
             layer.mesh.instanceMatrix.needsUpdate=true;
+            const base=layer.mesh.geometry.attributes.aWindBase;
+            if(base)base.needsUpdate=true;
             setGroundCoverBounds(layer.mesh,layer.data);
         }
     }
@@ -5519,9 +5514,9 @@ function createGroundCover(grp,cx,cz) {
             else if(d.landmark)tint.setHSL(.08+d.tone*.015,.09,.54+d.tone*.09);
             else tint.setHSL(.085+d.tone*.035,.1+d.tone*.08,.66+d.tone*.1);
             mesh.setColorAt(i,tint);
-            bases.set([d.x,h,d.z],i*3);
+            writeWindBase(bases,i,d.x,h,d.z);
         });
-        geo.setAttribute('aBasePos',new THREE.InstancedBufferAttribute(bases,3));
+        geo.setAttribute('aWindBase',new THREE.InstancedBufferAttribute(bases,3));
         mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
         mesh.castShadow=isBush;mesh.receiveShadow=isBush;
         setGroundCoverBounds(mesh,data);
@@ -5709,9 +5704,7 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
         for (let i = 0; i < numFlowers; i++) {
             const data = flowerDataList[i];
 
-            basePosArray[i*3] = data.x;
-            basePosArray[i*3+1] = data.h;
-            basePosArray[i*3+2] = data.z;
+            writeWindBase(basePosArray,i,data.x,data.h,data.z);
 
             dummy.position.set(data.x, data.h, data.z);
             dummy.rotation.set(data.rotX, data.rotY, data.rotZ);
@@ -5729,9 +5722,7 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
             tempColor.copy(petalColor);
 
             if (!data.isTulip) {
-                centerBasePosArray[daisyIndex*3] = data.x;
-                centerBasePosArray[daisyIndex*3+1] = data.h;
-                centerBasePosArray[daisyIndex*3+2] = data.z;
+                copyWindBase(centerBasePosArray,daisyIndex,basePosArray,i);
 
                 centerDummy.position.set(0, 0.4 * data.scaleFactor, 0);
                 centerDummy.rotation.set(0, 0, 0);
@@ -5742,9 +5733,7 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
                 centerInstancedMesh.setColorAt(daisyIndex,FlowerCenters[data.centerTone]);
 
                 for (let j = 0; j < data.petalCount; j++) {
-                    daisyBasePosArray[daisyPetalIndex*3] = data.x;
-                    daisyBasePosArray[daisyPetalIndex*3+1] = data.h;
-                    daisyBasePosArray[daisyPetalIndex*3+2] = data.z;
+                    copyWindBase(daisyBasePosArray,daisyPetalIndex,basePosArray,i);
 
                     const angle = (j / data.petalCount) * Math.PI * 2;
                     petalDummy.position.set(0, 0.4 * data.scaleFactor, 0);
@@ -5761,9 +5750,7 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
                 daisyIndex++;
             } else {
                 for (let j = 0; j < data.petalCount; j++) {
-                    tulipBasePosArray[tulipPetalIndex*3] = data.x;
-                    tulipBasePosArray[tulipPetalIndex*3+1] = data.h;
-                    tulipBasePosArray[tulipPetalIndex*3+2] = data.z;
+                    copyWindBase(tulipBasePosArray,tulipPetalIndex,basePosArray,i);
 
                     const angle = (j / data.petalCount) * Math.PI * 2;
                     tulipDummy.position.set(0, 0.3 * data.scaleFactor, 0);
@@ -5780,10 +5767,10 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
             }
         }
 
-        stemInstancedMesh.geometry.setAttribute('aBasePos', new THREE.InstancedBufferAttribute(basePosArray, 3));
-        centerInstancedMesh.geometry.setAttribute('aBasePos', new THREE.InstancedBufferAttribute(centerBasePosArray, 3));
-        daisyPetalInstancedMesh.geometry.setAttribute('aBasePos', new THREE.InstancedBufferAttribute(daisyBasePosArray, 3));
-        tulipPetalInstancedMesh.geometry.setAttribute('aBasePos', new THREE.InstancedBufferAttribute(tulipBasePosArray, 3));
+        stemInstancedMesh.geometry.setAttribute('aWindBase',new THREE.InstancedBufferAttribute(basePosArray,3));
+        centerInstancedMesh.geometry.setAttribute('aWindBase',new THREE.InstancedBufferAttribute(centerBasePosArray,3));
+        daisyPetalInstancedMesh.geometry.setAttribute('aWindBase',new THREE.InstancedBufferAttribute(daisyBasePosArray,3));
+        tulipPetalInstancedMesh.geometry.setAttribute('aWindBase',new THREE.InstancedBufferAttribute(tulipBasePosArray,3));
         for(const mesh of [stemInstancedMesh,centerInstancedMesh,daisyPetalInstancedMesh,tulipPetalInstancedMesh])
             setFlowerBounds(mesh,flowerDataList);
 
@@ -11376,7 +11363,7 @@ async function init() {
             now=performance.now();BattleProfiler.add('overviewDetails',now-previous);previous=now;
             if(GrassBatches.enabled||GrassBatches.stats.batches)GrassBatches.update(camera);
             CharacterBatches.update(camera===state.camera,LodVisibility);now=performance.now();BattleProfiler.add('characterBatches',now-previous);previous=now;
-            SceneryBatches.update(camera===state.camera);now=performance.now();BattleProfiler.add('sceneryBatches',now-previous);previous=now;
+            SceneryBatches.update(camera===state.camera,LodVisibility);now=performance.now();BattleProfiler.add('sceneryBatches',now-previous);previous=now;
             ShadowCache.update(scene,camera,renderer,SceneIndex);now=performance.now();BattleProfiler.add('shadowCache',now-previous);
             BattleProfiler.add('batching',now-start);
         };
