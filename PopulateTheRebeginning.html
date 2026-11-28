@@ -11388,7 +11388,7 @@ async function init() {
         const profile=setGraphicsTier(tier);
         state.graphicsQuality={tier,coverDensity:profile.cover,maxPixelRatio:profile.pixel,
             dynamicScale:1,lastAdjustment:performance.now(),averageFps:60};
-        state.renderer = new THREE.WebGLRenderer({ antialias: tier!=='low', powerPreference: "high-performance" });
+        state.renderer = new THREE.WebGLRenderer({ antialias: tier!=='low', powerPreference: "high-performance", cacheInstancedBindings:true });
         state.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, state.graphicsQuality.maxPixelRatio));
         state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         state.renderer.toneMappingExposure = 0.75;

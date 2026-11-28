@@ -1,0 +1,103 @@
+diff --git a/vendor/three.module.js b/vendor/three.module.js
+index 61f0e6c..aa2f028 100644
+--- a/vendor/three.module.js
++++ b/vendor/three.module.js
+@@ -13795 +13795 @@ function WebGLBackground( renderer, cubemaps, state, objects, premultipliedAlpha
+-function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
++function WebGLBindingStates( gl, extensions, attributes, capabilities, renderer ) {
+@@ -13809,0 +13810,5 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
++		const instanced = object.isInstancedMesh === true;
++		// Game extension for r128. Constant generic attributes are context
++		// state, so ShaderMaterials keep the normal per-draw setup.
++		const cacheInstances = instanced && vaoAvailable && renderer.cacheInstancedBindings &&
++			material.defaultAttributeValues === undefined && ! material.morphTargets && ! material.morphNormals;
+@@ -13822,4 +13826,0 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-			updateBuffers = needsUpdate( geometry, index );
+-
+-			if ( updateBuffers ) saveCache( geometry, index );
+-
+@@ -13844 +13845 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-		if ( object.isInstancedMesh === true ) {
++		if ( index !== null ) {
+@@ -13846 +13847 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-			updateBuffers = true;
++			attributes.update( index, 34963 );
+@@ -13850 +13851 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-		if ( index !== null ) {
++		if ( vaoAvailable ) {
+@@ -13852 +13853,22 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-			attributes.update( index, 34963 );
++			updateBuffers = needsUpdate( geometry, index, cacheInstances );
++			if ( cacheInstances ) {
++
++				const matrix = attributes.get( object.instanceMatrix )?.buffer;
++				const color = object.instanceColor === null ? null : attributes.get( object.instanceColor )?.buffer;
++				const element = index === null ? null : attributes.get( index )?.buffer;
++				const bound = currentState.instances;
++				if ( updateBuffers || ! bound || bound.matrix !== matrix || bound.color !== color || bound.element !== element ) {
++
++					currentState.instances = { matrix, color, element };
++					saveCache( geometry, index, true );
++					updateBuffers = true;
++
++				}
++
++			} else {
++
++				if ( currentState.instances ) updateBuffers = true;
++				if ( updateBuffers ) saveCache( geometry, index, false );
++				currentState.instances = null;
++
++			}
+@@ -13855,0 +13878,2 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
++		if ( instanced && ! cacheInstances ) updateBuffers = true;
++
+@@ -13955 +13979,2 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-			index: null
++			index: null,
++			instances: null
+@@ -13961 +13986 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-	function needsUpdate( geometry, index ) {
++	function needsUpdate( geometry, index, checkBuffers ) {
+@@ -13978,0 +14004,12 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
++			if ( checkBuffers ) {
++
++				const layout = cachedAttribute.layout;
++				const data = attributes.get( geometryAttribute );
++				if ( ! layout || layout.buffer !== data?.buffer || layout.type !== data?.type ||
++					layout.bytes !== data?.bytesPerElement || layout.size !== geometryAttribute.itemSize ||
++					layout.normalized !== geometryAttribute.normalized || layout.offset !== geometryAttribute.offset ||
++					layout.stride !== geometryAttribute.data?.stride ||
++					layout.divisor !== ( geometryAttribute.data || geometryAttribute ).meshPerAttribute ) return true;
++
++			}
++
+@@ -13991 +14028 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-	function saveCache( geometry, index ) {
++	function saveCache( geometry, index, checkBuffers ) {
+@@ -13994 +14031 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-		const attributes = geometry.attributes;
++		const geometryAttributes = geometry.attributes;
+@@ -13997 +14034 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-		for ( const key in attributes ) {
++		for ( const key in geometryAttributes ) {
+@@ -13999 +14036 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
+-			const attribute = attributes[ key ];
++			const attribute = geometryAttributes[ key ];
+@@ -14009,0 +14047,11 @@ function WebGLBindingStates( gl, extensions, attributes, capabilities ) {
++			if ( checkBuffers ) {
++
++				const bound = attributes.get( attribute );
++				data.layout = {
++					buffer: bound?.buffer, type: bound?.type, bytes: bound?.bytesPerElement,
++					size: attribute.itemSize, normalized: attribute.normalized, offset: attribute.offset,
++					stride: attribute.data?.stride, divisor: ( attribute.data || attribute ).meshPerAttribute
++				};
++
++			}
++
+@@ -23360,0 +23409 @@ function WebGLRenderer( parameters ) {
++	this.cacheInstancedBindings = parameters.cacheInstancedBindings === true;
+@@ -23544 +23593 @@ function WebGLRenderer( parameters ) {
+-		bindingStates = new WebGLBindingStates( _gl, extensions, attributes, capabilities );
++		bindingStates = new WebGLBindingStates( _gl, extensions, attributes, capabilities, _this );

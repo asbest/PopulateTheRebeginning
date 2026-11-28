@@ -1,4 +1,8 @@
 import fs from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const base = new URL('../vendor/', import.meta.url);
 await fs.mkdir(base,{recursive:true});
 const files = [
@@ -24,12 +28,32 @@ const files = [
  ['rapier.es.js','https://unpkg.com/@dimforge/rapier3d-compat@0.11.2/rapier.es.js'],
  ['RAPIER-LICENSE.txt','https://unpkg.com/@dimforge/rapier3d-compat@0.11.2/LICENSE']
 ];
+
+async function patchThree(contents){
+ const source=new TextDecoder().decode(contents).replaceAll('\r\n','\n');
+ const hash=createHash('sha256').update(source).digest('hex');
+ if(hash!=='af527c374b56b8688737a42d7fcea7cb8aaeb57a4e3c6da98b4dffd55bcc3514')
+  throw new Error('Three.js source changed. Review the instanced-bindings patch before refreshing.');
+ const patch=await fs.readFile(new URL('./three-r128-instanced-bindings.patch',import.meta.url));
+ const staging=await fs.mkdtemp(join(tmpdir(),'populate-three-'));
+ const module=join(staging,'three.module.js');
+ try{
+  await fs.writeFile(module,source);
+  execFileSync('git',['-c','core.autocrlf=false','apply','--no-index','--unidiff-zero','-p2','-'],{cwd:staging,input:patch});
+  return await fs.readFile(module);
+ }finally{
+  await fs.rm(module,{force:true});
+  await fs.rmdir(staging);
+ }
+}
+
 for(const [name,url] of files){
  const response = await fetch(url);
  if(!response.ok)throw new Error(`${name}: HTTP ${response.status}`);
  const target=new URL(name,base);
  await fs.mkdir(new URL('./',target),{recursive:true});
  let contents=new Uint8Array(await response.arrayBuffer());
+ if(name==='three.module.js')contents=await patchThree(contents);
  if(name==='KTX2Loader.js')contents=new TextEncoder().encode(new TextDecoder().decode(contents)
      .replace("from 'three'","from './three.module.js'")
      .replace("from '../libs/ktx-parse.module.js'","from './libs/ktx-parse.module.js'")

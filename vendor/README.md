@@ -10,6 +10,8 @@ The browser imports these files locally. This preserves the original library ver
 | PeerJS | 1.5.2 | peerjs.min.js | PEERJS-LICENSE.txt (MIT) |
 | Rapier 3D compatibility | 0.11.2 | rapier.es.js | RAPIER-LICENSE.txt (Apache 2.0) |
 
+The dependency refresh script reapplies the local Three.js patch for reusing stable instanced vertex bindings. [Renderer patch](../tools/three-r128-instanced-bindings.patch)
+
 Rapier's compatibility ES module embeds its WebAssembly payload; no additional WASM file or CDN request is needed. KTX2 decoding uses the local `basis/basis_transcoder.wasm`. Online PeerJS signaling remains an external service used only for multiplayer. `tools/vendor-dependencies.mjs` records the pinned upstream download URLs.
 
 KTX-Parse has its own `KTX-PARSE-LICENSE.txt`. The Zstandard decoder includes BSD

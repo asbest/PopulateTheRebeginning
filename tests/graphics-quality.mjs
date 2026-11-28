@@ -15,6 +15,73 @@ try{
  await startManualSimulation(page,98217);
  const result=await page.evaluate(async()=>{
   const {CharacterBatches:batch,BakedStatics:baked}=gameTestAPI,renderer=state.renderer,gl=renderer.getContext();
+  const instancingScene=new THREE.Scene(),testCamera=new THREE.OrthographicCamera(-2,2,1,-1,.1,10);
+  testCamera.position.z=3;
+  const testTarget=new THREE.WebGLRenderTarget(64,32),shared=new THREE.BoxGeometry(.6,.6,.3),materialA=new THREE.MeshBasicMaterial();
+  const customMaterial=new THREE.ShaderMaterial({
+   vertexShader:'attribute vec3 testTint; varying vec3 tint; void main(){tint=testTint;gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.0);}',
+   fragmentShader:'varying vec3 tint; void main(){gl_FragColor=vec4(tint,1.0);}'
+  });
+  const a=new THREE.InstancedMesh(shared,materialA,1),b=new THREE.InstancedMesh(shared,materialA,1);
+  a.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-.7,0,0));
+  b.setMatrixAt(0,new THREE.Matrix4().makeTranslation(.7,0,0));
+  a.setColorAt(0,new THREE.Color(0xff0000));b.setColorAt(0,new THREE.Color(0x00ff00));
+  instancingScene.add(a,b);
+  const originalTarget=renderer.getRenderTarget(),originalCache=renderer.cacheInstancedBindings;
+  const sameImage=(left,right)=>left.every((value,i)=>value===right[i]);
+  const renderInstances=()=>{
+   renderer.render(instancingScene,testCamera);
+   const pixels=new Uint8Array(64*32*4);
+   renderer.readRenderTargetPixels(testTarget,0,0,64,32,pixels);
+   return pixels;
+  };
+  function compareInstanceRendering(description){
+   renderer.cacheInstancedBindings=true;
+   const cached=renderInstances();
+   renderer.cacheInstancedBindings=false;
+   if(!sameImage(cached,renderInstances()))throw Error('Instanced binding cache changed '+description);
+   renderer.cacheInstancedBindings=true;
+   renderInstances();
+   return cached;
+  }
+  let bindings;
+  try{
+   renderer.setRenderTarget(testTarget);
+   const original=compareInstanceRendering('draws sharing geometry and a program');
+   a.instanceMatrix=new THREE.InstancedBufferAttribute(new Float32Array(16),16);
+   a.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-1.2,.25,0));
+   a.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array([0,0,1]),3);
+   if(sameImage(original,compareInstanceRendering('replaced instance matrix and colour buffers')))
+    throw Error('Instance transforms and colours failed to change the image');
+   b.visible=false;
+   renderInstances();
+   const vertexAttribPointer=gl.vertexAttribPointer;
+   function countBindings(useCache){
+    renderer.cacheInstancedBindings=useCache;
+    renderInstances();
+    let count=0;
+    gl.vertexAttribPointer=function(...args){count++;return vertexAttribPointer.apply(this,args);};
+    try{renderInstances();return count;}
+    finally{gl.vertexAttribPointer=vertexAttribPointer;}
+   }
+   bindings={legacy:countBindings(false),cached:countBindings(true)};
+   if((renderer.capabilities.isWebGL2||renderer.extensions.get('OES_vertex_array_object'))&&!(bindings.cached<bindings.legacy))
+    throw Error('Unchanged instance bindings were still submitted '+JSON.stringify(bindings));
+   a.setColorAt(0,new THREE.Color(0xffff00));a.instanceColor.needsUpdate=true;
+   const beforeIndex=compareInstanceRendering('updated data inside an existing instance buffer');
+   shared.setIndex(Array.from(shared.index.array.slice(24,27)));
+   if(sameImage(beforeIndex,compareInstanceRendering('replaced element buffer')))throw Error('New element buffer did not change the image');
+   a.dispose();shared.dispose();
+   compareInstanceRendering('recreated vertex buffers after disposal');
+   a.material=customMaterial;
+   customMaterial.defaultAttributeValues.testTint=[1,0,0];
+   const defaultTint=compareInstanceRendering('shader default attributes');
+   customMaterial.defaultAttributeValues.testTint=[0,1,0];
+   if(sameImage(defaultTint,compareInstanceRendering('changed shader default attributes')))throw Error('Shader default attributes did not refresh');
+  }finally{
+   renderer.cacheInstancedBindings=originalCache;renderer.setRenderTarget(originalTarget);
+   a.dispose();b.dispose();shared.dispose();materialA.dispose();customMaterial.dispose();testTarget.dispose();
+  }
   const origin=state.shaman.mesh.position.clone();
   state.selectedUnits=[];state.viewScale=24;
   gameTestAPI.updateCameraZoom();state.cameraLookAt.copy(origin);updateCameraPosition();
@@ -169,7 +236,7 @@ try{
   const contactShadows=state.scene.getObjectByName('Distant unit contact shadows');
   if(!contactShadows||contactShadows.instanceColor.count!==contactShadows.instanceMatrix.count)
    throw Error('Contact-shadow color buffer does not cover the instance capacity');
-  return {units:units.length,buildings:houses.length,snapshots,mediumLod,fullMediumTriangles,darkened,battle};
+  return {units:units.length,buildings:houses.length,snapshots,mediumLod,fullMediumTriangles,darkened,battle,bindings};
  });
  const low=await browser.newPage({viewport:{width:960,height:600}});
  low.on('pageerror',error=>errors.push(String(error)));

@@ -15,7 +15,7 @@ hashes are recorded. The CI now uses `npm ci` instead of resolving fresh version
 
 | Runtime component | Version/snapshot | License notice |
 | --- | --- | --- |
-| Three.js and modified local-import loaders | 0.128.0 | `vendor/THREE-LICENSE.txt`, MIT |
+| Three.js with local renderer patch and modified local-import loaders | 0.128.0 | `vendor/THREE-LICENSE.txt`, MIT |
 | KTX-Parse | 0.2.1 | `vendor/KTX-PARSE-LICENSE.txt`, MIT |
 | Zstandard JS/WASM decoder | bundled by Three.js 0.128.0 | `vendor/ZSTD-LICENSE.txt` and Three.js notice, MIT/BSD-3-Clause |
 | Basis Universal JS/WASM transcoder | bundled by Three.js 0.128.0 | `vendor/BASIS-LICENSE.txt`, Apache-2.0 |

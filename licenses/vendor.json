@@ -10,7 +10,7 @@
         "vendor/THREE-LICENSE.txt"
       ],
       "files": {
-        "vendor/three.module.js": "af527c374b56b8688737a42d7fcea7cb8aaeb57a4e3c6da98b4dffd55bcc3514",
+        "vendor/three.module.js": "77ea077b6ab4212250a3b48110a730e21da483a4e29c70b76e66e75c45dece49",
         "vendor/KTX2Loader.js": "bcf96547c5d6d04c17ae89959d5b8a9783861a77b0f20e72944bc46f32a6cf16",
         "vendor/BasisTextureLoader.js": "186f5b8b988524ec530fee4c0be50e45d70606e1a209b846755832dfa3bfe409"
       },
