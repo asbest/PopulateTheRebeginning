@@ -17,7 +17,13 @@ try{
   state.terrainMods.set(`${cx*size+size*3},${cz*size}`,100);state.heightCache.clear();refresh();
   if(ground.geometry.attributes.position.version!==version||state.terrainColliders.get(key)!==collider)throw Error('Distant edit rebuilt this chunk');
   const edit=`${cx*size+size/2},${cz*size}`;
-  state.terrainMods.set(edit,(state.terrainMods.get(edit)||0)+2);state.heightCache.clear();refresh();
+  state.terrainMods.set(edit,(state.terrainMods.get(edit)||0)+2);
+  const focus=state.cameraLookAt.clone(),loaded=Object.keys(state.chunks);
+  state.cameraLookAt.x+=size*20;
+  api.updateChunks(true,new Set([key]));
+  state.cameraLookAt.copy(focus);
+  if(Object.keys(state.chunks).length!==loaded.length||loaded.some(id=>!state.chunks[id]))
+   throw Error('Scoped terrain edit streamed unrelated camera chunks');
   if(ground.geometry.attributes.position.version===version||state.terrainColliders.get(key)===collider)throw Error('Local edit did not refresh terrain/collider');
   const reference={geometry:ground.geometry.clone()},referenceWater={geometry:water.geometry.clone()};
   api.TerrainKernel.updateChunkGeometry(reference,cx,cz);api.TerrainKernel.updateChunkWater(referenceWater,cx,cz);

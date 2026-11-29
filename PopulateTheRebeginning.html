@@ -4731,6 +4731,7 @@ function finishWalkingTerrain(stage){
         stage.steps=null;
         indexChunkTreeObstacles(stage.chunk);
     }
+    if(stage.refreshDecorations)updateChunkDecorations(stage.chunk,stage.cx,stage.cz);
     updateChunkPhysics(stage.cx,stage.cz);
     stage.chunk.visible=true;
     PerformanceDiagnostics.event('terrainPublished');
@@ -4756,6 +4757,10 @@ function stageWalkingTerrain(chunk,cx,cz,key,steps,work){
             if(!steps.next().done){queueDecorations();return;}
             stage.steps=null;
             indexChunkTreeObstacles(chunk);
+            if(stage.refreshDecorations){
+                updateChunkDecorations(chunk,cx,cz);
+                stage.refreshDecorations=false;
+            }
             warmGeometry();
         },-.5,true,'terrainDecorationSlice').catch(fallback);
     }
@@ -4796,6 +4801,27 @@ function updateChunks(force = false, specificChunks = null) {
     if(force){invalidateHeightChunks(state.heightCache,specificChunks,CHUNK_SIZE);state.navigationVersion++;}
     if (!chunkTerrainMat) initTerrainResources();
 
+    // Terrain edits refresh existing surfaces and collision immediately.
+    // Leave unrelated chunk creation to the ordinary camera streaming budget.
+    if(force){
+        for(const key of specificChunks||Object.keys(state.chunks)){
+            const chunk=state.chunks[key];
+            if(!chunk)continue;
+            const [chunkX,chunkZ]=key.split(',').map(Number);
+            if(chunk.children[0])updateChunkGeometry(chunk.children[0],chunkX,chunkZ);
+            if(chunk.children[1])updateChunkWater(chunk.children[1],chunkX,chunkZ);
+            const stage=stagedWalkingTerrain.get(key);
+            if(specificChunks&&stage?.steps){
+                stage.refreshDecorations=true;
+                continue;
+            }
+            if(!specificChunks)finishWalkingTerrain(stage);
+            updateChunkDecorations(chunk,chunkX,chunkZ);
+            if(!specificChunks||!stage)updateChunkPhysics(chunkX,chunkZ);
+        }
+        if(specificChunks)return;
+    }
+
     const focus=state.isFPV&&state.selectedUnits[0]?.state!=='dead'&&state.selectedUnits[0]?.mesh
         ?state.selectedUnits[0].mesh.position:state.cameraLookAt;
     const cx = Math.round(focus.x / CHUNK_SIZE);
@@ -4813,17 +4839,6 @@ function updateChunks(force = false, specificChunks = null) {
     const walkingView=state.isFPV&&state.assetsReady&&!state.isPaused&&!force;
     const MAX_CHUNKS_PER_FRAME = walkingView ? 1 : CONFIG.TERRAIN.MAX_CHUNKS_PER_FRAME;
     const streamStart=performance.now();
-
-    // Refresh affected loaded chunks even when construction is outside the view.
-    if(force)for(const [key,chunk] of Object.entries(state.chunks)){
-        if(specificChunks&&!specificChunks.has(key))continue;
-        const [chunkX,chunkZ]=key.split(',').map(Number);
-        if(chunk.children[0])updateChunkGeometry(chunk.children[0],chunkX,chunkZ);
-        if(chunk.children[1])updateChunkWater(chunk.children[1],chunkX,chunkZ);
-        finishWalkingTerrain(stagedWalkingTerrain.get(key));
-        updateChunkDecorations(chunk,chunkX,chunkZ);
-        updateChunkPhysics(chunkX,chunkZ);
-    }
 
     for(const {x,z} of CHUNK_OFFSETS) {
             const key = (cx+x) + "," + (cz+z);
@@ -10530,7 +10545,12 @@ class EnemyAI {
                 if(pending){
                     builder??=yield* findBuilder(pending.x,pending.z);
                     if(!builder)this.pendingBuild=null;
-                    else if(this.distance(builder.mesh.position,pending)<=3){createBuilding(type,pending.x,pending.z,this.faction);this.pendingBuild=null;}
+                    else if(this.distance(builder.mesh.position,pending)<=3){
+                        const started=PerformanceDiagnostics.running?performance.now():0;
+                        createBuilding(type,pending.x,pending.z,this.faction);
+                        if(started)PerformanceDiagnostics.event('aiConstruction',performance.now()-started);
+                        this.pendingBuild=null;
+                    }
                     else {
                         const distance=this.distance(builder.mesh.position,pending);
                         if(distance<pending.bestDistance-.35){pending.bestDistance=distance;pending.stalledFor=0;}

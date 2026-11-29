@@ -107,6 +107,9 @@ try{
    const chunk=state.chunks[key];
    if(!chunk?.userData.walkingTerrainKey||chunk.visible||state.terrainColliders.has(key))throw Error('Far terrain did not separate geometry, upload and collision');
    if(chunk.children.length!==2||chunk.userData.groundCover)throw Error('Distant decorations ran in the chunk creation frame');
+   api.updateChunks(true,new Set([key]));
+   if(!chunk.userData.walkingTerrainKey||chunk.children.length!==2||chunk.visible||state.terrainColliders.has(key))
+    throw Error('An edit published the partially prepared terrain synchronously');
    // Allow the production 1×1 warm-up draws while keeping real scene draws out
    // of the Worker test. The terrain's own buffer must be uploaded off-screen.
    renderer.render=function(scene,...args){if(scene!==state.scene)return draw.call(this,scene,...args);};
