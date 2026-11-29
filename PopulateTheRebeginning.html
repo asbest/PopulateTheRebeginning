@@ -5607,6 +5607,7 @@ function* createChunkSteps(cx,cz,prepared,deferCollider,work=null) {
             geo.attributes[name].array.set(prepared[key]);geo.attributes[name].needsUpdate=true;
         }
         geo.computeBoundingBox();geo.computeBoundingSphere();
+        TerrainRefresh.remember(mesh,cx,cz);
     }else updateChunkGeometry(mesh, cx, cz);
 
     const wGeo = chunkWaterGeo.clone();
@@ -5616,7 +5617,10 @@ function* createChunkSteps(cx,cz,prepared,deferCollider,work=null) {
     wGeo.setAttribute('depth',new THREE.BufferAttribute(new Float32Array(foam.length),1));
     const wMesh = new THREE.Mesh(wGeo, chunkWaterMat);
     wMesh.position.set(offX, VISUAL_WATER_LEVEL, offZ);
-    if(prepared){wGeo.attributes.foam.array.set(prepared.foam);wGeo.attributes.depth.array.set(prepared.depth);}
+    if(prepared){
+        wGeo.attributes.foam.array.set(prepared.foam);wGeo.attributes.depth.array.set(prepared.depth);
+        TerrainRefresh.remember(wMesh,cx,cz);
+    }
     else updateChunkWater(wMesh, cx, cz);
     grp.add(wMesh);
 

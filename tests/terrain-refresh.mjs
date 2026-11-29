@@ -17,19 +17,28 @@ try{
   state.terrainMods.set(`${cx*size+size*3},${cz*size}`,100);state.heightCache.clear();refresh();
   if(ground.geometry.attributes.position.version!==version||state.terrainColliders.get(key)!==collider)throw Error('Distant edit rebuilt this chunk');
   const edit=`${cx*size+size/2},${cz*size}`;
-  state.terrainMods.set(edit,(state.terrainMods.get(edit)||0)+2);
+  const priorEdit=state.terrainMods.get(edit);
+  state.terrainMods.set(edit,(priorEdit||0)+2);
   const focus=state.cameraLookAt.clone(),loaded=Object.keys(state.chunks);
+  const localized=api.TerrainRefresh.stats.localized;
   state.cameraLookAt.x+=size*20;
   api.updateChunks(true,new Set([key]));
   state.cameraLookAt.copy(focus);
   if(Object.keys(state.chunks).length!==loaded.length||loaded.some(id=>!state.chunks[id]))
    throw Error('Scoped terrain edit streamed unrelated camera chunks');
   if(ground.geometry.attributes.position.version===version||state.terrainColliders.get(key)===collider)throw Error('Local edit did not refresh terrain/collider');
+  if(api.TerrainRefresh.stats.localized!==localized+2)throw Error('Local edit did not restrict land and water recalculation');
   const reference={geometry:ground.geometry.clone()},referenceWater={geometry:water.geometry.clone()};
-  api.TerrainKernel.updateChunkGeometry(reference,cx,cz);api.TerrainKernel.updateChunkWater(referenceWater,cx,cz);
-  for(const [actual,expected,names]of [[ground,reference,['position','normal','color','artTerrainPattern']],[water,referenceWater,['foam','depth']]])
-   for(const name of names){const a=actual.geometry.attributes[name].array,b=expected.geometry.attributes[name].array;
-    if(a.length!==b.length||a.some((v,i)=>v!==b[i]))throw Error('Terrain cache changed '+name);}
+  function compareFullBuild(){
+   api.TerrainKernel.updateChunkGeometry(reference,cx,cz);api.TerrainKernel.updateChunkWater(referenceWater,cx,cz);
+   for(const [actual,expected,names]of [[ground,reference,['position','normal','color','artTerrainPattern']],[water,referenceWater,['foam','depth']]])
+    for(const name of names){const a=actual.geometry.attributes[name].array,b=expected.geometry.attributes[name].array;
+     if(a.length!==b.length||a.some((v,i)=>v!==b[i]))throw Error('Localized terrain differs from full rebuild in '+name);}
+  }
+  compareFullBuild();
+  if(priorEdit===undefined)state.terrainMods.delete(edit);else state.terrainMods.set(edit,priorEdit);
+  api.updateChunks(true,new Set([key]));
+  compareFullBuild();
   reference.geometry.dispose();referenceWater.geometry.dispose();
   api.updateUI();let writes=0;const observer=new MutationObserver(records=>{writes+=records.length;});
   for(const id of ['faith-text','faith-bonus'])observer.observe(document.getElementById(id),{childList:true,subtree:true,characterData:true});

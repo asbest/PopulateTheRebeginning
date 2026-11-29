@@ -32,7 +32,16 @@ function landscapeForest(moisture,opening) {
     return moisture*.7+(1-opening)*.3;
 }
 const {getBaseHeight,getTerrainMod,getHeight}=createTerrainHeight(env);
-function updateChunkWater(wMesh, cx, cz) {
+const step=CHUNK_SIZE/CHUNK_RES,stride=CHUNK_RES+1;
+function gridRange(offX,offZ,bounds){
+    if(!bounds)return [0,CHUNK_RES,0,CHUNK_RES];
+    const x=offX-CHUNK_SIZE/2,z=offZ-CHUNK_SIZE/2;
+    return [
+        Math.max(0,Math.floor((bounds.minX-x)/step)),Math.min(CHUNK_RES,Math.ceil((bounds.maxX-x)/step)),
+        Math.max(0,Math.floor((bounds.minZ-z)/step)),Math.min(CHUNK_RES,Math.ceil((bounds.maxZ-z)/step))
+    ];
+}
+function updateChunkWater(wMesh, cx, cz, bounds) {
     const geo = wMesh.geometry;
     const pos = geo.attributes.position;
     const foamAttr = geo.attributes.foam;
@@ -40,7 +49,9 @@ function updateChunkWater(wMesh, cx, cz) {
     const offX = cx * CHUNK_SIZE;
     const offZ = cz * CHUNK_SIZE;
 
-    for (let i = 0; i < pos.count; i++) {
+    const [minX,maxX,minZ,maxZ]=gridRange(offX,offZ,bounds);
+    for(let z=minZ;z<=maxZ;z++)for(let x=minX;x<=maxX;x++){
+        const i=z*stride+x;
         const wx = pos.getX(i) + offX;
         const wz = pos.getZ(i) + offZ;
         const h = getHeight(wx, wz);
@@ -62,7 +73,7 @@ function updateChunkWater(wMesh, cx, cz) {
     depthAttr.needsUpdate = true;
 }
 
-function updateChunkGeometry(mesh, cx, cz) {
+function updateChunkGeometry(mesh, cx, cz, bounds) {
     const geo = mesh.geometry;
     const pos = geo.attributes.position;
     const colAttr = geo.attributes.color;
@@ -92,7 +103,9 @@ function updateChunkGeometry(mesh, cx, cz) {
         return t*t*(3-2*t);
     };
 
-    for(let i=0; i<pos.count; i++) {
+    const [minX,maxX,minZ,maxZ]=gridRange(offX,offZ,bounds);
+    for(let z=minZ;z<=maxZ;z++)for(let x=minX;x<=maxX;x++){
+         const i=z*stride+x;
          const wx = pos.getX(i) + offX;
          const wz = pos.getZ(i) + offZ;
          let h = getHeight(wx, wz);
@@ -174,8 +187,8 @@ function updateChunkGeometry(mesh, cx, cz) {
     colAttr.needsUpdate = true;
     // Derive normals from the continuous heightfield, including samples just
     // outside chunk borders. Adjacent chunks now share the same edge lighting.
-    const normal=geo.attributes.normal,step=CHUNK_SIZE/CHUNK_RES,stride=CHUNK_RES+1;
-    for(let z=0;z<=CHUNK_RES;z++)for(let x=0;x<=CHUNK_RES;x++){
+    const normal=geo.attributes.normal;
+    for(let z=minZ;z<=maxZ;z++)for(let x=minX;x<=maxX;x++){
         const i=z*stride+x,wx=pos.getX(i)+offX,wz=pos.getZ(i)+offZ,h=pos.getY(i);
         const left=x?pos.getY(i-1):getHeight(wx-step,wz);
         const right=x<CHUNK_RES?pos.getY(i+1):getHeight(wx+step,wz);
