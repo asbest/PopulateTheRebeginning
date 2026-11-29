@@ -1,11 +1,13 @@
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
+import {seedWorld} from './fixtures/seed-world.mjs';
 
 const arg=process.argv.find(value=>value.startsWith('--playwright='))?.slice(13);
 const {chromium}=arg?await import(pathToFileURL(arg).href):createRequire(import.meta.url)('playwright');
 const browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'chrome'}:{})});
 try {
     const page=await browser.newPage();
+    await seedWorld(page,98217);
     await page.goto((process.env.GAME_URL||'http://127.0.0.1:8765')+'/PopulateTheRebeginning.html?test=1',
         {waitUntil:'load',timeout:90000});
     await page.waitForFunction(()=>window.gameTestAPI&&window.enemyAIs?.length,null,{timeout:90000});
@@ -39,8 +41,14 @@ try {
             const repeatedFailureCalls=failed.calls;
             gameTestAPI.BuildingSpatialHash.markDirty();
             ai.moveUnit(failed,goal,'guard');ai.flushPathQueue();
-            const start=p.clone(),end=start.clone().add(new THREE.Vector3(74,0,81));
-            const whole=Pathfinder.findPath(start,end,true).map(point=>point.toArray());
+            const start=p.clone();
+            let end,whole;
+            for(const [dx,dz] of [[32,28],[-32,28],[32,-28],[-32,-28]]){
+                const destination=start.clone().add(new THREE.Vector3(dx,0,dz));
+                const route=Pathfinder.findPath(start,destination,true);
+                if(route?.length>=8){end=destination;whole=route;break;}
+            }
+            if(!whole)throw Error('Expected a reachable flight route long enough to exercise frame slicing');
             const search=Pathfinder.searchPath(start,end,true,1.5,false,false,{expired:()=>true});
             let slice=search.next(),yields=0;
             while(!slice.done&&yields<2000){
@@ -49,7 +57,8 @@ try {
                 Pathfinder.findPath(start,start.clone().add(new THREE.Vector3(-8,0,6)),true);
                 slice=search.next();
             }
-            if(!slice.done||!yields||JSON.stringify(slice.value.map(point=>point.toArray()))!==JSON.stringify(whole))
+            const coordinates=route=>route?.map(point=>point.toArray());
+            if(!slice.done||!yields||JSON.stringify(coordinates(slice.value))!==JSON.stringify(coordinates(whole)))
                 throw Error('Frame slicing changed the strategic path');
             const probe=new ai.constructor(ai.faction),work={expired:()=>false};
             let started=0,finished=0;
@@ -61,8 +70,9 @@ try {
             state.units.length=originalLength;
             if(state.units.length>=32)state.units.length=31;
             const smallAi=new ai.constructor(ai.faction),walker=probes[3];
-            const target={x:p.x+75,z:p.z+57};
+            const target={x:end.x,z:end.z};
             walker.state='idle';walker.finalDest=null;walker.calls=0;
+            walker.mesh.position.copy(start);
             walker.goto=function(x,z,path,smoothed){
                 if(!Array.isArray(path)||!smoothed)throw Error('Live AI re-entered synchronous pathfinding');
                 this.calls++;this.finalDest={x,z};this.state='move';
