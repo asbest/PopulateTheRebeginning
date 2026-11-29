@@ -58,8 +58,29 @@ try {
             gameTestAPI.BuildingSpatialHash.markDirty();
             probe.update(.1,work);probe.update(.1,work);
             if(started!==2||finished!==1||probe.planning)throw Error('An obsolete strategic search continued across a navigation change');
+            state.units.length=originalLength;
+            if(state.units.length>=32)state.units.length=31;
+            const smallAi=new ai.constructor(ai.faction),walker=probes[3];
+            const target={x:p.x+75,z:p.z+57};
+            walker.state='idle';walker.finalDest=null;walker.calls=0;
+            walker.goto=function(x,z,path,smoothed){
+                if(!Array.isArray(path)||!smoothed)throw Error('Live AI re-entered synchronous pathfinding');
+                this.calls++;this.finalDest={x,z};this.state='move';
+            };
+            smallAi.thinkSteps=function*(){this.moveUnit(walker,target,'guard');};
+            smallAi.timer=2;smallAi.update(.01,work);
+            if(walker.calls||smallAi.routeJobs.size!==1)throw Error('A small live group ran pathfinding inside the strategy update');
+            let checks=0,frames=0;
+            work.expired=()=>++checks>3;
+            do{
+                checks=0;
+                smallAi.update(0,work);
+                frames++;
+            }while(!walker.calls&&frames<2000);
+            if(walker.calls!==1||frames<2||walker.finalDest.x!==target.x||smallAi.routeJobs.size)
+                throw Error('A small live group did not finish its sliced route '+JSON.stringify({frames,calls:walker.calls}));
             return {queued,initialCalls,firstFrameCalls,secondFrameCalls,allCalls,
-                firstFailureCalls,repeatedFailureCalls,retriedAfterChange:failed.calls,yields};
+                firstFailureCalls,repeatedFailureCalls,retriedAfterChange:failed.calls,yields,smallGroupFrames:frames};
         } finally {
             state.units.length=originalLength;
             ai.pathQueue.clear();

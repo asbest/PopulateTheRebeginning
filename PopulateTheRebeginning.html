@@ -3242,12 +3242,17 @@ function isBraveNearby(faction, x, z, radius) {
 }
 
 function findNearestLand(x, z, maxRadius = 20, minHeight = WATER_LEVEL) {
+    return findNearestLandSteps(x,z,maxRadius,minHeight).next().value;
+}
+
+function* findNearestLandSteps(x,z,maxRadius,minHeight,work){
     if(getHeight(x, z) >= minHeight) return {x, z};
 
     // Spiral search
     for(let r = 2; r <= maxRadius; r += 2) {
         const steps = Math.floor(2 * Math.PI * r / 2); // roughly 2 unit spacing
         for(let i = 0; i < steps; i++) {
+            if(work&&(i&15)===0&&work.expired())yield;
             const angle = (i / steps) * Math.PI * 2;
             const nx = x + Math.cos(angle) * r;
             const nz = z + Math.sin(angle) * r;
@@ -4697,12 +4702,13 @@ CHUNK_OFFSETS.sort((a,b)=>(a.x*a.x+a.z*a.z)-(b.x*b.x+b.z*b.z));
 function disposeChunkGeometry(chunk) {
     const key=chunk.userData.walkingTerrainKey;
     if(stagedWalkingTerrain.get(key)?.chunk===chunk){
-        stagedWalkingTerrain.delete(key);Art.resources.cancel('walking-collider/'+chunk.uuid);
+        stagedWalkingTerrain.delete(key);
+        for(const phase of ['decorations','collider'])Art.resources.cancel('walking-'+phase+'/'+chunk.uuid);
     }
     FlowerOverview.release(chunk);
     removeChunkTreeObstacles(chunk);
     for(const tree of chunk.userData?.trees||[])restoreTree(tree);
-    const owned=[chunk.children[0],chunk.children[1]];
+    const owned=[chunk.children[0],chunk.children[1],chunk.userData.pendingCover];
     const cover=chunk.userData?.groundCover;
     if(cover?.grass?.mesh){FirstPersonGrass.release(cover.grass.mesh);OverviewDetails.release(cover.grass.mesh);}
     if(cover)for(const layer of Object.values(cover))if(layer?.mesh)owned.push(layer.mesh);
@@ -4716,23 +4722,44 @@ function finishWalkingTerrain(stage){
     if(!stage||stagedWalkingTerrain.get(stage.key)!==stage)return;
     stagedWalkingTerrain.delete(stage.key);
     delete stage.chunk.userData.walkingTerrainKey;
+    Art.resources.cancel('walking-decorations/'+stage.chunk.uuid);
     Art.resources.cancel('walking-collider/'+stage.chunk.uuid);
     if(state.chunks[stage.key]!==stage.chunk)return;
+    if(stage.steps){
+        stage.work.deadline=Infinity;
+        while(!stage.steps.next().done){}
+        stage.steps=null;
+        indexChunkTreeObstacles(stage.chunk);
+    }
     updateChunkPhysics(stage.cx,stage.cz);
     stage.chunk.visible=true;
     PerformanceDiagnostics.event('terrainPublished');
 }
 
-function stageWalkingTerrain(chunk,cx,cz,key){
-    const stage={chunk,cx,cz,key};
+function stageWalkingTerrain(chunk,cx,cz,key,steps,work){
+    const stage={chunk,cx,cz,key,steps,work};
     stagedWalkingTerrain.set(key,stage);chunk.userData.walkingTerrainKey=key;
     chunk.visible=false;
-    const geometry=[...chunk.children.slice(0,2),...chunk.children.filter(mesh=>mesh.isInstancedMesh)];
-    const warm=mesh=>SettlementPreparation.prepareRoot(mesh,false,true,false,true,-.25,'terrainGpuPreparation');
-    Promise.all(geometry.map(warm)).then(()=>{
-        if(stagedWalkingTerrain.get(key)!==stage)return;
-        return Art.resources.enqueue('walking-collider/'+chunk.uuid,()=>finishWalkingTerrain(stage),0,true);
-    }).catch(error=>{console.warn('Terrain preparation used the synchronous fallback',error);finishWalkingTerrain(stage);});
+    const fallback=error=>{console.warn('Terrain preparation used the synchronous fallback',error);finishWalkingTerrain(stage);};
+    const warmGeometry=()=>{
+        const geometry=[...chunk.children.slice(0,2),...chunk.children.filter(mesh=>mesh.isInstancedMesh)];
+        const warm=mesh=>SettlementPreparation.prepareRoot(mesh,false,true,false,true,-.25,'terrainGpuPreparation');
+        Promise.all(geometry.map(warm)).then(()=>{
+            if(stagedWalkingTerrain.get(key)!==stage)return;
+            return Art.resources.enqueue('walking-collider/'+chunk.uuid,()=>finishWalkingTerrain(stage),0,true);
+        }).catch(fallback);
+    };
+    function queueDecorations(){
+        Art.resources.enqueue('walking-decorations/'+chunk.uuid,()=>{
+            if(stagedWalkingTerrain.get(key)!==stage)return;
+            work.deadline=performance.now()+1.75;
+            if(!steps.next().done){queueDecorations();return;}
+            stage.steps=null;
+            indexChunkTreeObstacles(chunk);
+            warmGeometry();
+        },-.5,true,'terrainDecorationSlice').catch(fallback);
+    }
+    queueDecorations();
 }
 
 function ensureWalkingTerrainForUnits(){
@@ -4793,9 +4820,9 @@ function updateChunks(force = false, specificChunks = null) {
         const [chunkX,chunkZ]=key.split(',').map(Number);
         if(chunk.children[0])updateChunkGeometry(chunk.children[0],chunkX,chunkZ);
         if(chunk.children[1])updateChunkWater(chunk.children[1],chunkX,chunkZ);
+        finishWalkingTerrain(stagedWalkingTerrain.get(key));
         updateChunkDecorations(chunk,chunkX,chunkZ);
         updateChunkPhysics(chunkX,chunkZ);
-        finishWalkingTerrain(stagedWalkingTerrain.get(key));
     }
 
     for(const {x,z} of CHUNK_OFFSETS) {
@@ -4812,11 +4839,13 @@ function updateChunks(force = false, specificChunks = null) {
                 if(walkingView&&!urgent&&stagedWalkingTerrain.size>=3){chunksLoadingPending=true;continue;}
                 const prepared=TerrainStream.take(cx+x,cz+z);
                 if(!prepared&&!urgent&&TerrainStream.prepare(cx+x,cz+z)) {chunksLoadingPending=true;continue;}
-                const defer=walkingView&&!urgent&&!!prepared;
-                state.chunks[key] = createChunk(cx+x, cz+z,prepared,defer);
-                indexChunkTreeObstacles(state.chunks[key]);
-                state.scene.add(state.chunks[key]);
-                if(defer)stageWalkingTerrain(state.chunks[key],cx+x,cz+z,key);
+                const defer=walkingView&&!urgent;
+                const work=defer?{deadline:0,expired:workExpired}:null;
+                const steps=createChunkSteps(cx+x,cz+z,prepared,defer,work);
+                const chunk=steps.next().value;
+                state.chunks[key]=chunk;state.scene.add(chunk);
+                if(defer)stageWalkingTerrain(chunk,cx+x,cz+z,key,steps,work);
+                else indexChunkTreeObstacles(chunk);
                 createdCount++;
                 state.lastTerrainBuildAt=performance.now();
             }
@@ -5393,7 +5422,7 @@ function applyTotemAura(dt,manaRate) {
     return manaBoost?manaRate*CONFIG.TOTEM_AURA.MANA_RATE_MULTIPLIER:manaRate;
 }
 
-function createGroundCover(grp,cx,cz) {
+function* createGroundCoverSteps(grp,cx,cz,work) {
     if(!groundCoverGrassGeo) {
         groundCoverGrassGeo=new THREE.BufferGeometry();
         const bladePositions=[],bladeUvs=[],bladeColors=[],bladeIndices=[],segments=4,sides=4,bladeCount=8;
@@ -5448,8 +5477,9 @@ function createGroundCover(grp,cx,cz) {
     const grassExtraRandom=mulberry32(seed^0x7ab34f29);
     const density=state.graphicsQuality?.coverDensity||1;
     const grassData=[],stoneData=[],bushData=[],offX=cx*CHUNK_SIZE,offZ=cz*CHUNK_SIZE;
-    const populate=(target,total,isGrass,isBush=false,rng=rand)=>{
+    const populate=function*(target,total,isGrass,isBush=false,rng=rand){
         for(let i=0;target.length<total&&i<total*(isBush?12:4);i++) {
+            if(work&&(i&15)===0&&work.expired())yield;
             const x=offX+(rng()-.5)*CHUNK_SIZE,z=offZ+(rng()-.5)*CHUNK_SIZE,h=getHeight(x,z);
             const hx=getHeight(x+.45,z)-getHeight(x-.45,z),hz=getHeight(x,z+.45)-getHeight(x,z-.45);
             const slope=Math.sqrt(hx*hx+hz*hz);
@@ -5465,10 +5495,10 @@ function createGroundCover(grp,cx,cz) {
                 tone:rng(),variety:Math.floor(grassExtraRandom()*4),moisture,opening});
         }
     };
-    populate(grassData,Math.floor(220*density),true);
-    populate(grassData,Math.floor(300*density),true,false,grassExtraRandom);
-    populate(stoneData,Math.floor(7*density),false);
-    populate(bushData,Math.floor((state.matchSettings.biome==='jungle'?32:12)*density),true,true);
+    yield* populate(grassData,Math.floor(220*density),true);
+    yield* populate(grassData,Math.floor(300*density),true,false,grassExtraRandom);
+    yield* populate(stoneData,Math.floor(7*density),false);
+    yield* populate(bushData,Math.floor((state.matchSettings.biome==='jungle'?32:12)*density),true,true);
     let shoreRocks=0;
     for(let attempt=0;attempt<45&&shoreRocks<1;attempt++){
         const x=offX+(rand()-.5)*CHUNK_SIZE,z=offZ+(rand()-.5)*CHUNK_SIZE;
@@ -5490,11 +5520,13 @@ function createGroundCover(grp,cx,cz) {
             scale:3.2+rand()*2.2,height:1,tone:rand(),landmark:true});
         landmarks++;
     }
-    const makeLayer=(data,geometry,material,isGrass,isBush=false)=>{
+    const makeLayer=function*(data,geometry,material,isGrass,isBush=false){
         if(!data.length)return null;
         const geo=geometry.clone(),mesh=new THREE.InstancedMesh(geo,material,data.length),dummy=new THREE.Object3D();
+        if(work)grp.userData.pendingCover=mesh;
         const bases=new Float32Array(data.length*3);
-        data.forEach((d,i)=>{
+        for(const [i,d] of data.entries()){
+            if(work&&(i&15)===0&&work.expired())yield;
             const h=getHeight(d.x,d.z);dummy.position.set(d.x,h+(isGrass?0:.03),d.z);dummy.rotation.set(d.rx,d.ry,d.rz);
             dummy.scale.setScalar(d.scale);if(isGrass)dummy.scale.y*=d.height;
             if(isGrass&&!isBush){
@@ -5515,20 +5547,27 @@ function createGroundCover(grp,cx,cz) {
             else tint.setHSL(.085+d.tone*.035,.1+d.tone*.08,.66+d.tone*.1);
             mesh.setColorAt(i,tint);
             writeWindBase(bases,i,d.x,h,d.z);
-        });
+        }
         geo.setAttribute('aWindBase',new THREE.InstancedBufferAttribute(bases,3));
         mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
         mesh.castShadow=isBush;mesh.receiveShadow=isBush;
         setGroundCoverBounds(mesh,data);
         mesh.userData.groundCover=isBush?'bush':isGrass?'grass':'stone';grp.add(mesh);
+        if(work)delete grp.userData.pendingCover;
         return {mesh,data};
     };
-    grp.userData.groundCover={grass:makeLayer(grassData,groundCoverGrassGeo,groundCoverGrassMat,true),
-        stones:makeLayer(stoneData,groundCoverStoneGeo,groundCoverStoneMat,false),
-        bushes:makeLayer(bushData,groundCoverBushGeo,groundCoverBushMat,true,true)};
+    if(work?.expired())yield;
+    grp.userData.groundCover={grass:null,stones:null,bushes:null};
+    grp.userData.groundCover.grass=yield* makeLayer(grassData,groundCoverGrassGeo,groundCoverGrassMat,true);
+    if(work?.expired())yield;
+    grp.userData.groundCover.stones=yield* makeLayer(stoneData,groundCoverStoneGeo,groundCoverStoneMat,false);
+    grp.userData.groundCover.bushes=yield* makeLayer(bushData,groundCoverBushGeo,groundCoverBushMat,true,true);
 }
 
 function createChunk(cx, cz, prepared = null, deferCollider=false) {
+    return createChunkSteps(cx,cz,prepared,deferCollider).next().value;
+}
+function* createChunkSteps(cx,cz,prepared,deferCollider,work=null) {
     const started=PerformanceDiagnostics.running?performance.now():0;
     const grp = new THREE.Group();
     const geo = new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE, CHUNK_RES, CHUNK_RES);
@@ -5569,10 +5608,18 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
     if(!deferCollider)updateChunkPhysics(cx, cz, geo);
 
     grp.userData = { trees: [], flowers: [], groundCover: null, palms: null, ritualSite: null };
-    createGroundCover(grp,cx,cz);
+    if(work){
+        if(started)PerformanceDiagnostics.event(prepared?'terrainCorePrepared':'terrainCoreSynchronous',performance.now()-started);
+        yield grp;
+    }
+    yield* createGroundCoverSteps(grp,cx,cz,work);
+    if(work?.expired())yield;
     createCoastalPalms(grp,cx,cz);
     createRitualSite(grp,cx,cz);
-    forEachTreeSite(cx,cz,site=>{
+    const treeSites=[];
+    forEachTreeSite(cx,cz,site=>treeSites.push(site));
+    for(const site of treeSites){
+        if(work?.expired())yield;
         const treeGroup=Art.tree(site.style);
         treeGroup.position.set(site.x,site.h,site.z);
         treeGroup.rotation.y=site.rotation;
@@ -5582,13 +5629,14 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
         const tree={id:site.id,mesh:treeGroup,burned:false};
         grp.userData.trees.push(tree);
         if((state.treeBurns.get(tree.id)||0)>state.treeTime)charTree(tree);
-    });
+    }
 
     // Generate large coherent flower fields
     const spacing = 0.68;
     const flowerDataList = [];
     const flowerRandom=mulberry32(((cx*374761393)^(cz*668265263)^0x6d2b79f5)>>>0);
     for(let x = -CHUNK_SIZE/2; x < CHUNK_SIZE/2; x += spacing) {
+        if(work?.expired())yield;
         for(let z = -CHUNK_SIZE/2; z < CHUNK_SIZE/2; z += spacing) {
             // Use simplex noise to determine if this spot is part of a flower field
             const worldX = x + offX;
@@ -5695,6 +5743,8 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
         const centerBasePosArray = new Float32Array((numDaisies > 0 ? numDaisies : 1) * 3);
         const daisyBasePosArray = new Float32Array((totalDaisyPetals > 0 ? totalDaisyPetals : 1) * 3);
         const tulipBasePosArray = new Float32Array((totalTulipPetals > 0 ? totalTulipPetals : 1) * 3);
+        grp.userData.flowers={data:flowerDataList,stems:stemInstancedMesh,centers:centerInstancedMesh,
+            petals:daisyPetalInstancedMesh,tulips:tulipPetalInstancedMesh,petalsPerDaisy,petalsPerTulip};
 
         let daisyIndex = 0;
         let tulipIndex = 0;
@@ -5702,6 +5752,7 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
         let tulipPetalIndex = 0;
 
         for (let i = 0; i < numFlowers; i++) {
+            if(work&&(i&7)===0&&work.expired())yield;
             const data = flowerDataList[i];
 
             writeWindBase(basePosArray,i,data.x,data.h,data.z);
@@ -5794,15 +5845,6 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
             grp.add(tulipPetalInstancedMesh);
         }
 
-        grp.userData.flowers = {
-            data: flowerDataList,
-            stems: stemInstancedMesh,
-            centers: centerInstancedMesh,
-            petals: daisyPetalInstancedMesh,
-            tulips: tulipPetalInstancedMesh,
-            petalsPerDaisy: petalsPerDaisy,
-            petalsPerTulip: petalsPerTulip
-        };
     }
 
     for(const [kind,layer] of Object.entries(grp.userData.groundCover||{}))if(layer?.mesh)layer.mesh.userData.landscapeKind=kind;
@@ -5813,7 +5855,7 @@ function createChunk(cx, cz, prepared = null, deferCollider=false) {
     }
     TerrainLod.register(grp,CHUNK_RES);
     StaticTransforms.add(grp);
-    if(started)PerformanceDiagnostics.event(prepared?'terrainBuildPrepared':'terrainBuildSynchronous',performance.now()-started);
+    if(started&&!work)PerformanceDiagnostics.event(prepared?'terrainBuildPrepared':'terrainBuildSynchronous',performance.now()-started);
     return grp;
 }
 
@@ -5883,9 +5925,10 @@ const Pathfinder = {
         const safeH = dryRoute ? aiDryHeight() : WATER_LEVEL - CONFIG.PATHFINDER.WATER_SAFE_DEPTH;
         if(dryRoute && getHeight(endPos.x,endPos.z)<safeH) return null;
         const gridPoint=(node,y=0)=>new THREE.Vector3(node.x*this.GRID_SIZE,y,node.y*this.GRID_SIZE);
-        const nearestAnchor=(node,position,isStart,checkDryLine)=>{
+        const nearestAnchor=function*(node,position,isStart,checkDryLine){
             let best=null,bestDistance=Infinity;
             for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++) {
+                if(work?.expired())yield;
                 const cell={x:node.x+dx,y:node.y+dy},point=gridPoint(cell,position.y);
                 if((!waterExit||checkDryLine)&&getHeight(point.x,point.z)<safeH)continue;
                 const clear=checkDryLine&&!startBlocked
@@ -5906,13 +5949,13 @@ const Pathfinder = {
                 (getHeight(startGrid.x,startGrid.z)<safeH||
                     !isWalkableLine(startPos,gridPoint(startNode,startPos.y),false,unitHeight,true));
             if(startTree||dryEntry){
-                const anchor=nearestAnchor(startNode,startPos,true,dryEntry);
+                const anchor=yield* nearestAnchor(startNode,startPos,true,dryEntry);
                 if(anchor){startNode=anchor;startGrid=gridPoint(anchor);}
                 else if(startTree)return null;
             }
             const endGrid=gridPoint(endNode);
             if(treeBlocksSegment(endGrid.x,endGrid.z,endPos.x,endPos.z)){
-                endNode=nearestAnchor(endNode,endPos,false,false);
+                endNode=yield* nearestAnchor(endNode,endPos,false,false);
                 if(!endNode)return null;
             }
         }
@@ -6043,10 +6086,8 @@ const Pathfinder = {
 };
 window.Pathfinder = Pathfinder;
 
-const AIPlanningWork={
-    cursor:0,deadline:0,
-    expired(){return performance.now()>=this.deadline;}
-};
+function workExpired(){return performance.now()>=this.deadline;}
+const AIPlanningWork={cursor:0,deadline:0,expired:workExpired};
 
 const PathWorker = {
     worker:null,disabled:false,nextId:1,snapshotKey:null,pending:new Map(),fallbackQueue:[],
@@ -6183,6 +6224,9 @@ const BattleWork=createBattleWork({state,worker:PathWorker,
 });
 
 function isWalkableLine(start, end, isFlying, unitHeight = 1.5, avoidWater = false) {
+    return walkableLineSteps(start,end,isFlying,unitHeight,avoidWater).next().value;
+}
+function* walkableLineSteps(start,end,isFlying,unitHeight,avoidWater,work){
     const dist = start.distanceTo(end);
     const steps = Math.ceil(dist / (avoidWater ? 0.25 : 1.0));
     if(!isFlying && treeBlocksSegment(start.x,start.z,end.x,end.z))return false;
@@ -6193,6 +6237,7 @@ function isWalkableLine(start, end, isFlying, unitHeight = 1.5, avoidWater = fal
     const safeH = avoidWater && state.waterState !== 'frozen' ? aiDryHeight() : WATER_LEVEL - CONFIG.PATHFINDER.WATER_SAFE_DEPTH;
 
     for(let i=1; i<steps; i++) {
+        if(work&&(i&15)===0&&work.expired())yield;
         checkPos.addScaledVector(dir,dist/steps);
         const h = getHeight(checkPos.x, checkPos.z);
         if(!isFlying) {
@@ -6204,14 +6249,18 @@ function isWalkableLine(start, end, isFlying, unitHeight = 1.5, avoidWater = fal
 }
 
 function smoothPath(path, isFlying, unitHeight, avoidWater = false) {
+    return smoothPathSteps(path,isFlying,unitHeight,avoidWater).next().value;
+}
+function* smoothPathSteps(path,isFlying,unitHeight,avoidWater,work){
     avoidWater=avoidWater||(!isFlying&&state.matchSettings.liquid==='lava');
     if(path.length < 3) return path;
     const newPath = [path[0]];
     let current = path[0];
 
     for(let i=1; i<path.length-1; i++) {
+        if(work?.expired())yield;
         // Check if we can go from current to path[i+1] directly
-        if(isWalkableLine(current, path[i+1], isFlying, unitHeight, avoidWater)) {
+        if(yield* walkableLineSteps(current,path[i+1],isFlying,unitHeight,avoidWater,work)) {
             // Can skip path[i]
             continue;
         } else {
@@ -8199,15 +8248,29 @@ window.Humanoid = class Humanoid {
     }
 
     seekShore() {
+        return this.seekShoreSteps().next().value;
+    }
+    *seekShoreSteps(work=null) {
         const x=this.mesh.position.x,z=this.mesh.position.z;
-        const shores=[findNearestLand(x,z,60,aiDryHeight())];
+        const version=state.navigationVersion;
+        const shores=[yield* findNearestLandSteps(x,z,60,aiDryHeight(),work)];
         for(const radius of [4,8,14,22,34,50])for(let i=0;i<8;i++){
             const angle=i*Math.PI/4;
             shores.push({x:x+Math.cos(angle)*radius,z:z+Math.sin(angle)*radius});
         }
         for(const shore of shores) {
+            if(work?.expired())yield;
             if(getHeight(shore.x,shore.z)<aiDryHeight()||isBlocked(shore.x,shore.z))continue;
-            this.goto(shore.x,shore.z);
+            if(work){
+                if(version!==state.navigationVersion||!this.aiWaterEscape||
+                    ['dead','stunned','getting_up','transported'].includes(this.state))return false;
+                if(this.state==='move'&&this.finalDest&&getHeight(this.finalDest.x,this.finalDest.z)>=aiDryHeight())return true;
+                const route=yield* Pathfinder.searchPath(this.mesh.position,new THREE.Vector3(shore.x,0,shore.z),false,this.height,false,true,work);
+                if(!route)continue;
+                const smooth=yield* smoothPathSteps(route,false,this.height,false,work);
+                if(version!==state.navigationVersion||!this.aiWaterEscape)return false;
+                this.goto(shore.x,shore.z,smooth.map(point=>[point.x,point.z]),true);
+            }else this.goto(shore.x,shore.z);
             if(this.state==='move')return true;
         }
         return false;
@@ -8262,7 +8325,8 @@ window.Humanoid = class Humanoid {
         if(manualSwim)return;
         this.waterRescueTimer=(this.waterRescueTimer||0)-dt;
         if(this.waterRescueTimer<=0 && (this.state!=='move'||!this.finalDest||getHeight(this.finalDest.x,this.finalDest.z)<aiDryHeight())) {
-            this.waterRescueTimer=this.seekShore() ? 0.8 : 2.5;
+            const ai=!state.isPaused&&window.enemyAIs?.find(tribe=>tribe.faction===this.faction);
+            this.waterRescueTimer=(ai?ai.requestShore(this,AIPlanningWork):this.seekShore()) ? 0.8 : 2.5;
         }
     }
 
@@ -8390,7 +8454,7 @@ window.Humanoid = class Humanoid {
             this.rigidBody.setEnabled(true);
         }
     }
-    goto(x, z, workerPath = undefined) {
+    goto(x, z, workerPath = undefined, pathIsSmooth = false) {
         if(['dead','stunned','getting_up','transported'].includes(this.state)) return;
         if(this.garrisonedIn)this.leaveTower();
         if(this.aiTrainingTarget){
@@ -8406,7 +8470,7 @@ window.Humanoid = class Humanoid {
             : workerPath?.map(([px,pz])=>new THREE.Vector3(px,0,pz)) ?? null;
 
         if (rawPath) {
-            this.path = smoothPath(rawPath, isFlying, this.height, avoidWater);
+            this.path = pathIsSmooth?rawPath:smoothPath(rawPath, isFlying, this.height, avoidWater);
             this.pathIndex = 0;
             if(this.path.length > 0) {
                 this.target = this.path[0];
@@ -9717,6 +9781,7 @@ class EnemyAI {
         this.hasLaunchedAttack = false;
         this.blockedBuildSites = [];
         this.pathQueue = new Map();
+        this.routeJobs = new Map();
         this.contacts = new Map();
         this.visibleEnemies = new Map();
         this.intelTime = 0;
@@ -9753,23 +9818,40 @@ class EnemyAI {
         }
         if(!work){
             if(this.timer>=interval){this.timer=0;this.think();}
-        }else if(!work.expired()){
-            if(!this.planning&&this.timer>=interval){
-                this.timer=0;
-                this.planning={version:state.navigationVersion,water:state.waterState,steps:this.thinkSteps(work)};
-            }
-            if(this.planning){
-                const profile=PerformanceDiagnostics.running,start=profile?performance.now():0;
-                const {done}=this.planning.steps.next();
-                if(profile)PerformanceDiagnostics.event('aiPlanning',performance.now()-start);
-                if(done)this.planning=null;
-            }
+            this.flushPathQueue();
+            return;
         }
-        this.flushPathQueue(work);
+        this.pathWork=work;
+        try{
+            this.advanceRoutes(work);
+            if(!work.expired()){
+                if(!this.planning&&this.timer>=interval){
+                    this.timer=0;
+                    this.planning={version:state.navigationVersion,water:state.waterState,steps:this.thinkSteps(work)};
+                }
+                if(this.planning){
+                    const profile=PerformanceDiagnostics.running,start=profile?performance.now():0;
+                    const {done}=this.planning.steps.next();
+                    if(profile)PerformanceDiagnostics.event('aiPlanning',performance.now()-start);
+                    if(done)this.planning=null;
+                }
+            }
+            this.flushPathQueue(work);
+        }finally{this.pathWork=null;}
     }
     distance(a,b){return Math.hypot(a.x-b.x,a.z-b.z);}
     rescueFromWater(u) {
         return u.seekShore();
+    }
+    requestShore(u,work) {
+        if(this.routeJobs.get(u.id)?.shore)return true;
+        const canResume=()=>u.faction===this.faction&&u.aiWaterEscape&&
+            !['dead','stunned','getting_up','transported'].includes(u.state);
+        if(!canResume())return false;
+        if(u.aiPathRequest){u.aiPathToken++;u.aiPathRequest=null;}
+        this.pathQueue.delete(u.id);
+        this.routeJobs.set(u.id,{shore:true,steps:u.seekShoreSteps(work),canResume});
+        return true;
     }
     pathFailed(u,p,role) {
         const failed=u.aiFailedPath;
@@ -9777,17 +9859,20 @@ class EnemyAI {
             failed.waterState===state.waterState &&
             this.distance(failed.destination,p)<2 && this.distance(failed.origin,u.mesh.position)<2;
     }
-    issuePath(u,p,role,target=null) {
+    issuePath(u,p,role,target=null,defer=false) {
         if(this.pathFailed(u,p,role)) return false;
         const pending=u.aiPathRequest;
         if(pending&&pending.role===role&&pending.target===target&&this.distance(pending.destination,p)<2)return true;
-        if(state.units.length>=32) {
+        if(this.pathWork||defer||state.units.length>=32) {
+            if(pending&&(this.pathWork||defer)){
+                u.aiPathToken++;u.aiPathRequest=null;this.routeJobs.delete(u.id);
+            }
             this.pathQueue.set(u.id,{unit:u,destination:{x:p.x,z:p.z},role,target});
             return true;
         }
         return this.resolvePath({unit:u,destination:p,role,target});
     }
-    resolvePath(order) {
+    resolvePath(order,work=null) {
         const {unit:u,destination:p,role,target}=order;
         if(u.faction!==this.faction || ['dead','stunned','getting_up','transported'].includes(u.state) || u.aiRole!==role ||
             target && (target.state==='dead'||target.dead||target.invisible||!this.visibleEnemies.has(target.id))) return false;
@@ -9798,29 +9883,44 @@ class EnemyAI {
         const navigationVersion=state.navigationVersion,waterState=state.waterState;
         const token=u.aiPathToken=(u.aiPathToken||0)+1;
         u.aiPathRequest={role,target,destination:requested};
-        const finish=(workerPath,workerFailed=false)=>{
-            if(u.aiPathToken!==token)return;
-            u.aiPathRequest=null;
-            if(u.faction!==this.faction||u.aiRole!==role||['dead','stunned','getting_up','transported'].includes(u.state)||
-                target&&(target.state==='dead'||target.dead||target.invisible||!this.visibleEnemies.has(target.id)))return;
+        const valid=()=>u.faction===this.faction&&u.aiRole===role&&!['dead','stunned','getting_up','transported'].includes(u.state)&&
+            (!target||!(target.state==='dead'||target.dead||target.invisible||!this.visibleEnemies.has(target.id)));
+        const destinationMoved=current=>navigationVersion!==state.navigationVersion||waterState!==state.waterState||
+            this.distance(requestedStart,u.mesh.position)>3||target&&this.distance(current,requested)>4;
+        const canResume=()=>{
+            if(u.aiPathToken!==token)return false;
+            if(!valid()){u.aiPathRequest=null;return false;}
             const current=target?target.mesh.position:p;
-            if(navigationVersion!==state.navigationVersion||waterState!==state.waterState||
-                this.distance(requestedStart,u.mesh.position)>3||
-                target&&this.distance(current,requested)>4){
-                this.issuePath(u,current,role,target);return;
-            }
+            if(!destinationMoved(current))return true;
+            u.aiPathRequest=null;this.issuePath(u,current,role,target,!!work);
+            return false;
+        };
+        const complete=function*(workerPath,workerFailed=false){
+            if(!canResume())return;
+            const current=target?target.mesh.position:p;
             let treeConflict=false;
             if(!workerFailed&&workerPath&&u.type!=='airship') {
                 let ax=u.mesh.position.x,az=u.mesh.position.z;
                 for(const [bx,bz] of workerPath) {
+                    if(work?.expired())yield;
                     if(treeBlocksSegment(ax,az,bx,bz)){treeConflict=true;break;}
                     ax=bx;az=bz;
                 }
                 if(!treeConflict)treeConflict=treeBlocksSegment(ax,az,current.x,current.z);
             }
-            // The worker plans terrain/buildings; replan locally only if a tree
-            // intersects its route, keeping the worker as the common fast path.
-            u.goto(current.x,current.z,workerFailed||treeConflict?undefined:workerPath);
+            let path=workerFailed||treeConflict?undefined:workerPath;
+            if(work){
+                const flying=u.type==='airship',escape=!!u.aiWaterEscape,avoid=!flying&&!escape&&u.faction!==0;
+                const end=new THREE.Vector3(requested.x,0,requested.z);
+                const points=path===undefined
+                    ?yield* Pathfinder.searchPath(u.mesh.position,end,flying,u.height,avoid,escape,work)
+                    :path?.map(([x,z])=>new THREE.Vector3(x,0,z));
+                const smooth=points?yield* smoothPathSteps(points,flying,u.height,avoid,work):null;
+                path=smooth?.map(point=>[point.x,point.z])??null;
+                if(!canResume())return;
+            }
+            u.aiPathRequest=null;
+            u.goto(current.x,current.z,path,!!work);
             if(u.state!=='move'){
                 u.aiFailedPath={role,origin:{x:u.mesh.position.x,z:u.mesh.position.z},
                     destination:{x:current.x,z:current.z},navigationVersion:state.navigationVersion,
@@ -9835,17 +9935,34 @@ class EnemyAI {
                 u.pathTimer=0;
             }
         };
+        const finish=(workerPath,failed=false)=>{
+            if(u.aiPathToken!==token)return;
+            const steps=complete.call(this,workerPath,failed);
+            if(work)this.routeJobs.set(u.id,{steps,canResume});
+            else steps.next();
+        };
         if(state.units.length>=32 && PathWorker.request(u.mesh.position,requested,u.type==='airship',
             u.faction!==0&&u.type!=='airship'&&!u.aiWaterEscape,!!u.aiWaterEscape,finish))return true;
         finish(undefined,true);
-        return u.state==='move'||u.state==='combat';
+        return !!work||u.state==='move'||u.state==='combat';
+    }
+    advanceRoutes(work) {
+        for(const [id,job] of this.routeJobs){
+            if(work.expired())break;
+            if(!job.canResume()){this.routeJobs.delete(id);continue;}
+            const start=PerformanceDiagnostics.running?performance.now():0;
+            const {done}=job.steps.next();
+            if(start)PerformanceDiagnostics.event('aiRoute',performance.now()-start);
+            this.routeJobs.delete(id);
+            if(!done){this.routeJobs.set(id,job);break;}
+        }
     }
     flushPathQueue(work=null) {
         let processed=0;
         for(const [id,order] of this.pathQueue) {
             if(work?.expired()||!PathWorker.canAccept())break;
             this.pathQueue.delete(id);
-            this.resolvePath(order);
+            this.resolvePath(order,work);
             if(++processed>=3) break;
         }
     }
@@ -9920,12 +10037,16 @@ class EnemyAI {
     }
 
     bridgeLanding(from,goal,range){
+        return this.bridgeLandingSteps(from,goal,range).next().value;
+    }
+    *bridgeLandingSteps(from,goal,range,work){
         const distance=this.distance(from,goal);
         if(distance<1)return null;
         const dx=(goal.x-from.x)/distance,dz=(goal.z-from.z)/distance;
         const limit=Math.min(distance,range),dryHeight=aiDryHeight();
         let crossedWater=false,dryLength=0;
         for(let d=.5;d<=limit;d+=.5){
+            if(work&&((d*2)&15)===0&&work.expired())yield;
             const x=from.x+dx*d,z=from.z+dz*d;
             if(getHeight(x,z)<dryHeight){crossedWater=true;dryLength=0;}
             else if(crossedWater){
@@ -9937,6 +10058,9 @@ class EnemyAI {
     }
 
     approachBridge(goal){
+        return this.approachBridgeSteps(goal).next().value;
+    }
+    *approachBridgeSteps(goal,work){
         const shaman=this.myShaman,from=shaman.mesh.position;
         if(shaman.aiWaterEscape||['dead','stunned','getting_up','transported'].includes(shaman.state)||
            getHeight(from.x,from.z)<aiDryHeight())return false;
@@ -9950,6 +10074,7 @@ class EnemyAI {
         const dx=(goal.x-from.x)/distance,dz=(goal.z-from.z)/distance;
         const dryHeight=aiDryHeight(),candidates=[];
         for(let d=2;d<Math.min(distance,36);d+=2){
+            if(work?.expired())yield;
             for(const side of [0,-4,4,-8,8]){
                 const x=from.x+dx*d-dz*side,z=from.z+dz*d+dx*side;
                 const height=getHeight(x,z);
@@ -9962,10 +10087,11 @@ class EnemyAI {
         const start=new THREE.Vector3(from.x,0,from.z);
         let advance=null;
         for(const origin of candidates){
+            if(work?.expired())yield;
             const range=CONFIG.AI.SHAMAN_SPELL_RANGE_BASE+origin.height-1.5;
-            const landing=this.bridgeLanding(origin,goal,range);
+            const landing=yield* this.bridgeLandingSteps(origin,goal,range,work);
             if(!landing&&advance)continue;
-            if(!isWalkableLine(start,new THREE.Vector3(origin.x,0,origin.z),false,shaman.height,true))continue;
+            if(!(yield* walkableLineSteps(start,new THREE.Vector3(origin.x,0,origin.z),false,shaman.height,true,work)))continue;
             if(!landing){advance=origin;continue;}
             if(this.moveUnit(shaman,origin,'bridge')){
                 this.bridgeApproach={origin,goal:{x:goal.x,z:goal.z}};
@@ -9974,7 +10100,7 @@ class EnemyAI {
             }
         }
         // Recheck from the actual casting position, after reaching the bank.
-        const landing=this.bridgeLanding(from,goal,CONFIG.AI.SHAMAN_SPELL_RANGE_BASE+from.y);
+        const landing=yield* this.bridgeLandingSteps(from,goal,CONFIG.AI.SHAMAN_SPELL_RANGE_BASE+from.y,work);
         if(landing){
             shaman.aiRole='bridge';
             if(this.cast('landbridge',landing)){
@@ -10203,13 +10329,16 @@ class EnemyAI {
         const observed=this.gatherIntel(units,buildings);
         const foes=isPeaceTime()?[]:observed;
         for(const u of units) {
+            if(work?.expired())yield;
             if(u.type==='airship'||state.waterState==='frozen') {u.aiWaterEscape=false;continue;}
             if(['stunned','getting_up'].includes(u.state))continue;
             if(getHeight(u.mesh.position.x,u.mesh.position.z)<aiDryHeight()) {
                 u.aiWaterEscape=true;
                 u.aiRole='escape-water';u.attackTarget=null;
-                if(u.state!=='move'||!u.finalDest||getHeight(u.finalDest.x,u.finalDest.z)<aiDryHeight())
-                    this.rescueFromWater(u);
+                if(u.state!=='move'||!u.finalDest||getHeight(u.finalDest.x,u.finalDest.z)<aiDryHeight()){
+                    if(work&&typeof u.seekShoreSteps==='function')this.requestShore(u,work);
+                    else this.rescueFromWater(u);
+                }
             } else if(u.aiWaterEscape) {
                 u.aiWaterEscape=false;u.finalDest=null;u.path=[];u.target=null;u.state='idle';
             }
@@ -10233,6 +10362,7 @@ class EnemyAI {
         // Retreat orders are explicit moves, so idle auto-aggro cannot cancel them en route.
         const towerGuards=new Set();
         for(const tower of buildings){
+            if(work?.expired())yield;
             if(tower.type!=='tower'||tower.underConstruction||tower.garrison)continue;
             const candidate=army.filter(u=>['firewarrior','preacher'].includes(u.type)&&
                 !u.garrisonedIn&&!towerGuards.has(u)&&u.hp/u.maxHp>.5)
@@ -10244,6 +10374,7 @@ class EnemyAI {
         }
         const fit=[];
         for(const u of army){
+            if(work?.expired())yield;
             if(u.garrisonedIn||towerGuards.has(u))continue;
             if(u.hp/u.maxHp<.3||(u.aiRole==='retreat'&&u.hp/u.maxHp<.7))this.moveUnit(u,refuge(u),'retreat');
             else fit.push(u);
@@ -10298,6 +10429,7 @@ class EnemyAI {
         const facilities={warrior:'warrior',firewarrior:'fire',preacher:'temple'};
         const schools = buildings.filter(b => !b.underConstruction && isSafe(b));
         for (const u of workers.slice(builders.length)) {
+            if(work?.expired())yield;
             u.aiTrainingTarget = null;
             const choices = Object.keys(projected).sort((a, b) => projected[a] / weights[a] - projected[b] / weights[b]);
             for (const type of choices) {
@@ -10326,6 +10458,7 @@ class EnemyAI {
         let assaultCenter;
         if(threats.length){
             for(const unit of fit){
+                if(work?.expired())yield;
                 const danger=nearest(threats.filter(enemy=>enemy.type==='preacher'),unit.mesh.position)||
                     nearest(threats,unit.mesh.position);
                 this.engage(unit,danger,'defend');
@@ -10333,7 +10466,7 @@ class EnemyAI {
         }else assaultCenter=yield* this.squadOrderSteps(fit,home,foes,reserve,ready,goal,work);
         if(this.myShaman&&this.myShaman.aiRole!=='retreat'){
             const bridging=goal&&this.squad?.phase==='advance'&&this.squad.needsBridge&&!threats.length&&
-                this.bridgeCooldown===0&&this.approachBridge(goal.position);
+                this.bridgeCooldown===0&&(yield* this.approachBridgeSteps(goal.position,work));
             if(!bridging)this.bridgeApproach=null;
             if(!bridging&&assaultCenter&&workers.length>=3){
                 const rear=assaultCenter.lerp(new THREE.Vector3(home.x,0,home.z),.15);
@@ -10354,7 +10487,7 @@ class EnemyAI {
                     if(work?.expired())yield;
                     const destination=new THREE.Vector3(x,0,z);
                     const start=u.mesh.position.clone();
-                    if(isWalkableLine(start,destination,false,u.height,true))return true;
+                    if(yield* walkableLineSteps(start,destination,false,u.height,true,work))return true;
                     const path=yield* Pathfinder.searchPath(start,destination,false,u.height,true,false,work);
                     if(!path)return false;
                     // A* reaches a rounded grid cell. Check its final metres too: a

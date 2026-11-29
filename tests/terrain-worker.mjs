@@ -99,9 +99,14 @@ try{
    }
    if(stream.stats.prefetched<1||state.chunks[key])throw Error('Terrain was not prefetched before the crossing');
    gameStream.take=(x,z)=>x===target&&z===0?prepared:null;
-   traveler.placeOnGround(size*.51,0);state.isPaused=false;api.updateChunks();state.isPaused=true;
+   traveler.placeOnGround(size*.51,0);state.isPaused=false;
+   const foregroundStart=performance.now();
+   api.updateChunks();
+   const foregroundMs=performance.now()-foregroundStart;
+   state.isPaused=true;
    const chunk=state.chunks[key];
    if(!chunk?.userData.walkingTerrainKey||chunk.visible||state.terrainColliders.has(key))throw Error('Far terrain did not separate geometry, upload and collision');
+   if(chunk.children.length!==2||chunk.userData.groundCover)throw Error('Distant decorations ran in the chunk creation frame');
    // Allow the production 1×1 warm-up draws while keeping real scene draws out
    // of the Worker test. The terrain's own buffer must be uploaded off-screen.
    renderer.render=function(scene,...args){if(scene!==state.scene)return draw.call(this,scene,...args);};
@@ -121,7 +126,7 @@ try{
    }finally{gl.bufferData=bufferData;renderer.render=()=>{};}
    if(!uploadedWhileHidden||!chunk.visible||!state.terrainColliders.has(key)||!state.terrainColliders.has('1,0'))
     throw Error('Terrain was not uploaded before its collider and visible geometry were published');
-   walking={key,prefetched:stream.stats.prefetched,uploadedWhileHidden};
+   walking={key,prefetched:stream.stats.prefetched,uploadedWhileHidden,foregroundMs};
   }finally{gameStream.prepare=prepare;gameStream.take=take;state.isPaused=true;}
   stream.disable();if(stream.prepare(cx,cz)!==false)throw new Error('Disabled Worker did not fall back');
   const fallback=gameTestAPI.createChunk(cx,cz);if(!fallback.children[0].geometry.attributes.position.count)throw new Error('Synchronous terrain missing');
