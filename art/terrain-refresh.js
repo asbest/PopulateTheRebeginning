@@ -8,11 +8,30 @@ export function createTerrainRefresh(env){
         const signature=JSON.stringify([settings,CONFIG.TERRAIN,COLORS]);
         scratch.length=0;
         const half=CHUNK_SIZE/2+2;
-        for(let x=Math.floor(cx*CHUNK_SIZE-half);x<=Math.ceil(cx*CHUNK_SIZE+half);x++)
-            for(let z=Math.floor(cz*CHUNK_SIZE-half);z<=Math.ceil(cz*CHUNK_SIZE+half);z++){
-                const value=state.terrainMods.get(`${x},${z}`);
-                if(value!==undefined){scratch.push(x,z,value);}
+        const x0=Math.floor(cx*CHUNK_SIZE-half),x1=Math.ceil(cx*CHUNK_SIZE+half);
+        const z0=Math.floor(cz*CHUNK_SIZE-half),z1=Math.ceil(cz*CHUNK_SIZE+half);
+        const mods=state.terrainMods,gridSize=(x1-x0+1)*(z1-z0+1);
+        // Iterate the smaller set on sparsely edited maps. Keep the same
+        // sorted snapshot when switching back to bounded grid lookups.
+        if(mods.size>0&&mods.size<=gridSize/16){
+            const local=[];
+            for(const [key,value] of mods){
+                if(typeof key!=='string'||value===undefined)continue;
+                const comma=key.indexOf(',');
+                if(comma<0)continue;
+                const x=Number(key.slice(0,comma)),z=Number(key.slice(comma+1));
+                if(x<x0||x>x1||z<z0||z>z1||!Number.isInteger(x)||!Number.isInteger(z)||key!==`${x},${z}`)continue;
+                local.push([x,z,value]);
             }
+            local.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+            for(const [x,z,value] of local)scratch.push(x,z,value);
+        }else if(mods.size>0){
+            for(let x=x0;x<=x1;x++)
+                for(let z=z0;z<=z1;z++){
+                    const value=mods.get(`${x},${z}`);
+                    if(value!==undefined)scratch.push(x,z,value);
+                }
+        }
         const g=mesh.geometry,old=records.get(mesh);
         let compatible=old&&old.cx===cx&&old.cz===cz&&old.geometry===g&&old.signature===signature&&old.simplex===state.simplex&&old.perm===state.simplex?.perm&&old.noise===state.simplex?.noise2D;
         if(compatible)for(let i=0;i<attributes.length;i++){
