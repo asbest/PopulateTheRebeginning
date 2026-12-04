@@ -156,7 +156,9 @@ liquid.setAttribute('depth',new T.Float32BufferAttribute(new Float32Array(6561),
 const waterMaterial=new T.MeshBasicMaterial();waterMaterial.uniforms={waveStrength:{value:1.55}};
 chunk.add(new T.Mesh(land,new T.MeshBasicMaterial()),new T.Mesh(liquid,waterMaterial));scene.add(chunk);
 const camera=new T.OrthographicCamera(-40,40,40,-40,.1,300);camera.position.set(30,40,30);camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
-const state={isFPV:true,cameraLookAt:new T.Vector3(),viewScale:40},jobs=[],lod=createTerrainLod(T,state,{enqueue(key,fn){const job=Promise.resolve().then(fn);jobs.push(job);return job;}},0),renderer={domElement:{height:600}};
+let finishWaterWarmup;
+const state={isFPV:true,cameraLookAt:new T.Vector3(),viewScale:40},jobs=[],lod=createTerrainLod(T,state,{enqueue(key,fn){const job=Promise.resolve().then(fn);jobs.push(job);return job;}},0,
+    (_,required)=>required?new Promise(resolve=>{finishWaterWarmup=resolve;}):Promise.resolve()),renderer={domElement:{height:600}};
 lod.register(chunk,80);const authoritative=liquid.index;
 async function prepare(){for(let pass=0;pass<4;pass++){scene.updateMatrixWorld(true);lod.update(camera,renderer);await Promise.all(jobs.splice(0));}}
 await prepare();assert.equal(lod.stats.occludedWaterTriangles,12168);assert.equal(liquid.index,authoritative);
@@ -203,10 +205,19 @@ await Promise.all(jobs.splice(0));
 state.isFPV=false;
 state.cameraLookAt.set(0,0,0);
 land.attributes.position.needsUpdate=true;
+renderer.domElement.height=1400; // At this pixel scale, land stays exact.
 lod.update(camera,renderer);
 assert.equal(chunk.children[2].geometry.index,land.index);
+assert.equal(chunk.children[3].geometry.index,authoritative,'first view must render the full grid while the GPU index is pending');
+await Promise.resolve();
+assert.equal(typeof finishWaterWarmup,'function');
+lod.update(camera,renderer);
+assert.equal(chunk.children[3].geometry.index,authoritative,'a queued upload is not ready to draw');
+finishWaterWarmup();
+await prepare();
 assert(lod.stats.visible.occludedWaterTriangles>0);
 assert.equal(chunk.children[3].geometry.index.count/3,authoritative.count/3-lod.stats.visible.occludedWaterTriangles);
+renderer.domElement.height=600;
 await prepare();
 assert.notEqual(chunk.children[2].geometry.index,land.index);
 assert.equal(lod.stats.visible.occludedWaterTriangles,0,'water must stop using exact occlusion when land LOD changes without moving the camera');

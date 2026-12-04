@@ -113,7 +113,7 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
     const entries=new Set(),point=new T.Vector3(),world=new T.Matrix4(),projection=new T.Matrix4(),clip=new T.Matrix4(),frustum=new T.Frustum();
     const hiddenWater={attribute:new T.Uint16BufferAttribute([],1),step:4,owned:false,simplified:0,shoreTiles:0,errorTiles:0};
     let previousCamera,previousHeight,previousFocusX,previousFocusZ,previousFPV,previousEnabled,previousLayers,previousOverview;
-    let pendingFirstPerson=0,previousWaterTier,previousStrategyWater,preparedWaterThisFrame=false;
+    let pendingFirstPerson=0,pendingStrategyWater=0,previousWaterTier,previousStrategyWater,preparedWaterThisFrame=false;
     const reasons={disabled:0,offscreen:0,firstPerson:0,focus:0,preparing:0,pixelError:0,shorelineOrDetail:0,active:0};
     const stats={full:0,medium:0,far:0,savedTriangles:0,prepared:0,errors:0,lastError:null,
         reusedFrames:0,updatedEntries:0,reusedEntries:0,pendingFirstPerson:0,cameraMode:null,zoom:1,viewScale:0,
@@ -185,7 +185,7 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
             if(e.proxy.material!==e.source.material){e.proxy.material=e.source.material;e.dirty=true;}
             const shown=e.chunk.visible&&e.proxy.material.visible!==false;
             if(e.shown!==shown){e.shown=shown;e.dirty=true;}
-            if(e.waitingForSlot&&pendingFirstPerson<FIRST_PERSON_PREPARATION_LIMIT)e.dirty=true;
+            if(e.waitingForSlot&&pendingFirstPerson<FIRST_PERSON_PREPARATION_LIMIT||e.waitingStrategy&&pendingStrategyWater<2)e.dirty=true;
             e.active=active;dirty ||= e.dirty;
         }
         if(!dirty){stats.reusedFrames++;stats.updatedEntries=0;stats.reusedEntries=entries.size;return;}
@@ -216,9 +216,49 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
             if(result){stats.tiles.coarse+=result.simplified;stats.tiles.protectedShore+=result.shoreTiles;stats.tiles.errorLimited+=result.errorTiles;}
         }
     }
+    function prepareStrategyWater(e,waterLevel){
+        const generation=e.generation,g=e.source.geometry,land=e.landPosition,landVersion=land.version;
+        const key=generation+'/'+waterLevel;
+        if(e.strategyPending===key)return;
+        if(pendingStrategyWater>=2){e.waitingStrategy=true;return;}
+        e.strategyPending=key;
+        pendingStrategyWater++;
+        const current=()=>entries.has(e)&&e.generation===generation&&e.compactWaterLevel===waterLevel&&
+            e.chunk.children[0].geometry.attributes.position===land&&land.version===landVersion&&
+            e.source.position.y===waterLevel;
+        budget.enqueue('terrain-water/'+e.proxy.uuid+'/'+key,async()=>{
+            if(!current()||!e.requestStrategyWater)return;
+            const result=compactWaterIndices(T,land,e.res,waterLevel,'near');
+            if(result.attribute.count>=g.index.count){if(current())e.compactWater.set('strategy',null);return;}
+            // Keep the full grid on screen until the smaller index is resident.
+            // Share, but do not dispose, the source vertex attributes.
+            const prepared=new T.BufferGeometry();
+            for(const name in g.attributes)prepared.setAttribute(name,g.attributes[name]);
+            prepared.setIndex(result.attribute);prepared.boundingSphere=g.boundingSphere;
+            const mesh=new T.Mesh(prepared,e.source.material);mesh.receiveShadow=e.source.receiveShadow;
+            let retained=false;
+            const detach=()=>{prepared.attributes={};prepared.index=null;prepared.dispose();};
+            g.addEventListener('dispose',detach);
+            try{
+                if(result.attribute.count)await warm(mesh,true);
+                if(current()){e.compactWater.set('strategy',result);retained=true;}
+            }finally{
+                g.removeEventListener('dispose',detach);detach();
+                if(!retained)release(result);
+            }
+        },0,true,'terrainLodPreparation').catch(error=>{
+            if(current())e.compactWater.set('strategy',null);
+            stats.errors++;stats.lastError=String(error);
+            console.warn('Strategy water LOD kept full detail',error);
+        }).finally(()=>{
+            pendingStrategyWater--;
+            if(e.strategyPending===key)e.strategyPending=null;
+            e.dirty=true;
+        });
+    }
     function select(e,camera,height,focus,tier){
             stats.updatedEntries++;e.dirty=false;e.matrix.copy(e.chunk.matrixWorld);
-            e.waitingForSlot=false;e.requestedKey=null;
+            e.waitingForSlot=false;e.requestedKey=null;e.waitingStrategy=false;e.requestStrategyWater=false;
             const g=e.source.geometry;
             point.copy(e.source.position).applyMatrix4(e.chunk.matrixWorld);
             const pixels=projectedPixels(camera,height,point,0)*40;
@@ -245,9 +285,12 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
                 }
                 const halfWidth=cellSize*e.res*.5;
                 const near=Math.max(Math.abs(point.x-focus.x),Math.abs(point.z-focus.z))-halfWidth<24;
-                const detail=low?'low':high||near&&(state.isFPV||state.viewScale<=30)?'near':'far';
+                const detail=low?'low':high&&strategy?'strategy':high||near&&(state.isFPV||state.viewScale<=30)?'near':'far';
                 let compact=e.compactWater.get(detail);
-                if(!compact&&high&&preparedWaterThisFrame)e.dirty=true;
+                if(detail==='strategy'){
+                    e.requestStrategyWater=true;
+                    if(!e.compactWater.has(detail))prepareStrategyWater(e,waterLevel);
+                }else if(!compact&&high&&preparedWaterThisFrame)e.dirty=true;
                 else if(!compact){
                     if(high)preparedWaterThisFrame=true;
                     compact=low&&e.minimumLand>waterLevel+1?{...hiddenWater,occludedTriangles:g.index.count/3}

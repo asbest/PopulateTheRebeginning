@@ -51,7 +51,7 @@ export function createSettlementPreparation(T,state,art,getLights){
    if(instanced){mesh.instanceMatrix=ownMatrix;mesh.instanceColor=null;mesh.dispose();}
   }
  }
- function collect(root,promote=false,largeOnly=false,nativeTarget=false,allowBusy=false,readyPriority=0,diagnosticGroup=null){
+ function collect(root,promote=false,largeOnly=false,nativeTarget=false,allowBusy=false,readyPriority=0,diagnosticGroup=null,requireReady=false){
   const env=environment(),jobs=[];
   root.traverse(source=>{
    if(!source.isMesh||!source.geometry?.attributes.position?.count||disposed.has(source.geometry)||Array.isArray(source.material)||source.isInstancedMesh&&source.count===0)return;
@@ -74,16 +74,22 @@ export function createSettlementPreparation(T,state,art,getLights){
     keys.add(key);
     const program=[env,source.material.uuid,source.material.version,instanced,!!source.instanceColor,
      source.geometry.attributes.color?.itemSize||0,!!source.geometry.attributes.uv2].join('|');
-    const prepare=()=>{if(environment()!==env){warmed.delete(key);return;}draw(source,instanced,program,nativeTarget);};
+    const prepare=()=>{if(environment()!==env){
+     warmed.delete(key);if(requireReady)throw Error('Renderer changed during preparation');return;
+    }draw(source,instanced,program,nativeTarget);return true;};
     // These tiny loading-screen draws share one browser frame. Waiting for a
     // full island redraw between each one adds seconds on software renderers.
     const job=(nativeTarget&&!state.assetsReady?Promise.resolve().then(prepare):
      budget.enqueue('settlement/'+key,prepare,()=>programs.has(program)?readyPriority:1,allowBusy,diagnosticGroup)).catch(error=>{
-     warmed.delete(key);stats.errors++;console.warn('Settlement preparation deferred; keeping original rendering',error);
+     warmed.delete(key);if(requireReady)throw error;
+     stats.errors++;console.warn('Settlement preparation deferred; keeping original rendering',error);
     });jobs.push(job);
    }
   });
-  return Promise.all(jobs);
+  return Promise.all(jobs).then(results=>{
+   if(requireReady&&(!results.length||results.some(result=>result!==true)))throw Error('Geometry was not prepared');
+   return results;
+  });
  }
  function prepareType(kind){
   if(types.has(kind))return types.get(kind);
