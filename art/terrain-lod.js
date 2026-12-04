@@ -113,13 +113,13 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
     const entries=new Set(),point=new T.Vector3(),world=new T.Matrix4(),projection=new T.Matrix4(),clip=new T.Matrix4(),frustum=new T.Frustum();
     const hiddenWater={attribute:new T.Uint16BufferAttribute([],1),step:4,owned:false,simplified:0,shoreTiles:0,errorTiles:0};
     let previousCamera,previousHeight,previousFocusX,previousFocusZ,previousFPV,previousEnabled,previousLayers,previousOverview;
-    let pendingFirstPerson=0,previousWaterTier,preparedWaterThisFrame=false;
+    let pendingFirstPerson=0,previousWaterTier,previousStrategyWater,preparedWaterThisFrame=false;
     const reasons={disabled:0,offscreen:0,firstPerson:0,focus:0,preparing:0,pixelError:0,shorelineOrDetail:0,active:0};
     const stats={full:0,medium:0,far:0,savedTriangles:0,prepared:0,errors:0,lastError:null,
         reusedFrames:0,updatedEntries:0,reusedEntries:0,pendingFirstPerson:0,cameraMode:null,zoom:1,viewScale:0,
         viewportHeight:0,pixelErrorLimit:.8,overviewEnabled:true,occludedWaterTriangles:0,reasons,tiles:{coarse:0,protectedShore:0,errorLimited:0},visible:{full:0,medium:0,far:0,savedTriangles:0,occludedWaterTriangles:0}};
     state.terrainLodStats=stats;
-    const api={enabled:true,overviewEnabled:true,stats,register,update};
+    const api={enabled:true,overviewEnabled:true,strategyWaterOcclusion:true,stats,register,update};
     function release(result){
         if(!result||result.owned===false)return;
         const temp=new T.BufferGeometry();temp.setIndex(result.attribute);temp.dispose();
@@ -149,8 +149,8 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
         const changed=previousCamera!==camera||!world.equals(camera.matrixWorld)||!projection.equals(camera.projectionMatrix)||
             previousHeight!==height||previousFocusX!==focus.x||previousFocusZ!==focus.z||
             previousFPV!==state.isFPV||previousEnabled!==api.enabled||previousLayers!==camera.layers.mask||previousOverview!==api.overviewEnabled||
-            previousWaterTier!==tier;
-        previousWaterTier=tier;
+            previousWaterTier!==tier||previousStrategyWater!==api.strategyWaterOcclusion;
+        previousWaterTier=tier;previousStrategyWater=api.strategyWaterOcclusion;
         previousCamera=camera;world.copy(camera.matrixWorld);projection.copy(camera.projectionMatrix);
         previousHeight=height;previousFocusX=focus.x;previousFocusZ=focus.z;previousFPV=state.isFPV;previousEnabled=api.enabled;previousLayers=camera.layers.mask;
         previousOverview=api.overviewEnabled;stats.overviewEnabled=api.overviewEnabled;
@@ -200,7 +200,11 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
         stats.zoom=camera.zoom;stats.viewScale=state.viewScale;stats.viewportHeight=height;
         for(const e of entries){
             if(!e.active){e.dirty=false;continue;}
-            if(changed||e.dirty)select(e,camera,height,focus,tier);else stats.reusedEntries++;
+            // The land entry is selected first. A newly prepared land LOD can
+            // change what covers the water even if the camera has not moved.
+            const landIndex=e.landProxy?.geometry.index;
+            if(changed||e.dirty||e.coveringLandIndex!==landIndex)select(e,camera,height,focus,tier);else stats.reusedEntries++;
+            e.coveringLandIndex=landIndex;
             stats[['full','medium','far'][e.current]]++;reasons[e.reason]++;
             stats.savedTriangles+=e.saved||0;
             stats.occludedWaterTriangles+=e.selected?.occludedTriangles||0;
@@ -227,8 +231,11 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
             const medium=tier==='medium'&&e.supportedWaves;
             // Only cull occluded High water against the exact land mesh. Keep
             // every visible wave vertex, including the chunk overlap.
-            const high=tier==='high'&&state.isFPV&&camera.isPerspectiveCamera&&e.supportedWaves&&api.overviewEnabled&&
-                e.landProxy?.geometry.index===e.chunk.children[0].geometry.index;
+            const exactLand=e.landProxy?.visible&&e.landProxy.layers.test(camera.layers)&&
+                e.landProxy.geometry.index===e.chunk.children[0].geometry.index;
+            const strategy=api.strategyWaterOcclusion&&!state.isFPV&&camera.isOrthographicCamera&&camera.matrixWorld.elements[9]>0;
+            const high=tier==='high'&&((state.isFPV&&camera.isPerspectiveCamera)||strategy)&&
+                e.supportedWaves&&api.overviewEnabled&&exactLand;
             if(api.enabled&&e.inView&&(low||medium||high)&&e.water&&e.landPosition?.count===(e.res+1)**2&&e.res%4===0){
                 const waterLevel=e.source.position.y;
                 e.compactWater??=new Map();

@@ -6,10 +6,12 @@ export const GRAPHICS_PROFILES=Object.freeze({
     ultra:{pixel:1.8,cover:1,shadow:3072,shadows:true,detail:1.4,normal:true,surface:true,hd:true,anisotropy:8,minScale:.67}
 });
 const listeners=new Set();
-const smallDevice=(navigator.deviceMemory||8)<=2||(navigator.hardwareConcurrency||8)<=2;
-let initialTier=smallDevice?'low':'high';
-try{initialTier=localStorage.getItem('graphics-quality')||initialTier;}catch{}
-if(!GRAPHICS_PROFILES[initialTier])initialTier='high';
+export const GRAPHICS_QUALITY_KEY='graphics-quality';
+let initialTier='high';
+try{
+    const saved=localStorage.getItem(GRAPHICS_QUALITY_KEY);
+    if(Object.hasOwn(GRAPHICS_PROFILES,saved))initialTier=saved;
+}catch{}
 export const graphicsSettings={tier:initialTier,profile:GRAPHICS_PROFILES[initialTier],detailScale:1,
     offline:location.protocol==='file:'||globalThis.POPULATE_OFFLINE===true||navigator.onLine===false};
 export const useProceduralSurfaces=()=>graphicsSettings.tier==='low'||graphicsSettings.offline;

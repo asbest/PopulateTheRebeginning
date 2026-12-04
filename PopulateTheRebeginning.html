@@ -713,7 +713,7 @@ window.RAPIER = RAPIERModule;
 import { createArtKit } from './art/art-kit.js';
 import { createCharacters } from './art/characters.js';
 import { createLocomotion } from './art/locomotion.js';
-import {GRAPHICS_PROFILES,setGraphicsTier,adaptGraphicsBudget} from './art/graphics-settings.js';
+import {GRAPHICS_PROFILES,GRAPHICS_QUALITY_KEY,graphicsSettings,setGraphicsTier,adaptGraphicsBudget} from './art/graphics-settings.js';
 import { createPreacherConversion } from './art/preacher-conversion.js';
 import { createControlTutorial } from './art/control-tutorial.js';
 import { createTotemFactory } from './art/totem.js';
@@ -1273,7 +1273,7 @@ const CONFIG = {
         OBJECTIVE_SETTINGS: 'rebeginning_campaign_objectives',
         PEACE_MINUTES: 'rebeginning_peace_minutes',
         CONTROL_TUTORIAL: 'rebeginning_controls_tutorial_v1',
-        GRAPHICS_QUALITY: 'graphics-quality',
+        GRAPHICS_QUALITY: GRAPHICS_QUALITY_KEY,
         CAMERA_VIEW: 'camera-view',
     },
     UI: {
@@ -1805,7 +1805,7 @@ window.keyboardVector = state.keyboardVector;
 window.state = state;
 window.flowerUniforms = { uTime: { value: 0 } };
 const coverWindPhase=windPhaseUniform(THREE,window.flowerUniforms.uTime);
-window.setGraphicsQuality=function(tier='high'){
+window.setGraphicsQuality=function(tier='high',{persist=true}={}){
     tier=Object.hasOwn(GRAPHICS_PROFILES,tier)?tier:'high';
     const previous=state.graphicsQuality?.tier;
     const profile=setGraphicsTier(tier);
@@ -1824,7 +1824,7 @@ window.setGraphicsQuality=function(tier='high'){
         const palms=chunk.userData?.palms;
         if(palms?.mesh)palms.mesh.count=Math.floor(palms.data.length*profile.cover);
     }
-    try{localStorage.setItem(CONFIG.SAVED_KEYS.GRAPHICS_QUALITY,tier);}catch(e){}
+    if(persist)try{localStorage.setItem(CONFIG.SAVED_KEYS.GRAPHICS_QUALITY,tier);}catch(e){}
     const graphicsBtn=document.getElementById('btn-graphics-quality');
     if(graphicsBtn){
         graphicsBtn.innerText=`Graphics: ${{low:'Low',medium:'Medium',high:'High',ultra:'Ultra'}[state.graphicsQuality.tier]||'High'}`;
@@ -11539,9 +11539,7 @@ async function init() {
         state.camera = strategyCamera();
         updateCameraZoom();
 
-        const memory=navigator.deviceMemory||8,cores=navigator.hardwareConcurrency||8;
-        const automaticTier=memory<=2||cores<=2?'low':memory<=4||cores<=4?'medium':'high';
-        let tier=automaticTier;try{const saved=localStorage.getItem(CONFIG.SAVED_KEYS.GRAPHICS_QUALITY);if(['low','medium','high','ultra'].includes(saved))tier=saved;}catch(e){}
+        const tier=graphicsSettings.tier;
         const profile=setGraphicsTier(tier);
         state.graphicsQuality={tier,coverDensity:profile.cover,maxPixelRatio:profile.pixel,
             dynamicScale:1,lastAdjustment:performance.now(),averageFps:60};
@@ -11582,7 +11580,7 @@ async function init() {
         state.scene.add(sun);
         state.rimLight=new THREE.DirectionalLight(0x8fc8ff,.42);
         state.rimLight.position.set(-45,35,-55);state.scene.add(state.rimLight);
-        window.setGraphicsQuality(tier);
+        window.setGraphicsQuality(tier,{persist:false});
 
         state.raycaster = new THREE.Raycaster();
 

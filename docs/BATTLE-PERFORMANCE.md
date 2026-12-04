@@ -80,6 +80,11 @@ for results, bounds pending queries to four and discards disjoint samples. The
 normal game keeps this diagnostic disabled; unsupported drivers continue without
 GPU timings. CPU phase measurements remain separately available.
 
+On High, the downward strategy camera also skips water triangles hidden
+beneath the exact terrain mesh. Open water, shoreline samples and chunk seams
+retain their original geometry. A land LOD change or terrain edit invalidates
+the visibility decision; the original collision and water topology remain intact.
+
 ## Measurements and regression checks
 
 - `node tools/benchmark-lightning.mjs`: the first actual strike hits a nearby

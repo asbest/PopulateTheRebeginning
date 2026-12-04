@@ -197,6 +197,23 @@ assert.equal(chunk.children[3].geometry.index.count/3,authoritative.count/3-lod.
 assert.equal(liquid.index,authoritative);
 console.log('PASS High first-person culls only hidden water triangles and preserves the exact shore and land meshes');
 
+// The same conservative omission is safe for the downward strategy camera,
+// but a newly selected land LOD is not an authoritative occluder.
+await Promise.all(jobs.splice(0));
+state.isFPV=false;
+state.cameraLookAt.set(0,0,0);
+land.attributes.position.needsUpdate=true;
+lod.update(camera,renderer);
+assert.equal(chunk.children[2].geometry.index,land.index);
+assert(lod.stats.visible.occludedWaterTriangles>0);
+assert.equal(chunk.children[3].geometry.index.count/3,authoritative.count/3-lod.stats.visible.occludedWaterTriangles);
+await prepare();
+assert.notEqual(chunk.children[2].geometry.index,land.index);
+assert.equal(lod.stats.visible.occludedWaterTriangles,0,'water must stop using exact occlusion when land LOD changes without moving the camera');
+assert.equal(liquid.index,authoritative);
+console.log('PASS High strategy water culls dry interiors only while the matching land is authoritative');
+
+
 const distantScene=new T.Scene(),movingCamera=new T.PerspectiveCamera(60,1,.1,450);
 const queue=[];
 const movingLod=createTerrainLod(T,{isFPV:true,viewScale:3},{enqueue(key,run){
