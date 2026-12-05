@@ -2,23 +2,39 @@ import {graphicsSettings} from './graphics-settings.js';
 const context={height:600,selected:[],selectedRoots:new Set(),fpv:false};let generation=0;
 const stats={checked:0,updated:0,reused:0,culled:0};
 export function invalidateLod(){generation++;}
-let previousDetail,previousHeight,previousProjection,previousCamera;const previousSelected=[],previousSelectedRoots=[];
+let previousDetail,previousHeight,previousProjection,previousCamera,previousFpv;
+const previousSelected=[],previousSelectedRoots=[];
+const perspectiveDepth=new Float64Array(5);
+let perspectiveGeneration=-1,perspectiveDemand;
 export function beginLod(camera,renderer,state,index,visibility=null){
     stats.checked=stats.updated=stats.reused=stats.culled=0;state.modelLodStats=stats;
     context.height=renderer.domElement.height;context.selected=state.selectedUnits||[];context.fpv=state.isFPV;
     const detail=graphicsSettings.profile.detail*graphicsSettings.detailScale;
     const projection=camera.projectionMatrix.elements[5];
     let changed=previousHeight!==context.height||previousDetail!==detail||previousSelected.length!==context.selected.length||
-        previousCamera!==camera||previousProjection!==projection;
+        previousCamera!==camera||previousProjection!==projection||previousFpv!==context.fpv;
     if(!changed)for(let i=0;i<previousSelected.length;i++)if(previousSelected[i]!==context.selected[i]||previousSelectedRoots[i]!==context.selected[i].mesh){changed=true;break;}
     if(changed){
         generation++;previousHeight=context.height;previousDetail=detail;
-        previousCamera=camera;previousProjection=projection;
+        previousCamera=camera;previousProjection=projection;previousFpv=context.fpv;
         previousSelected.length=previousSelectedRoots.length=context.selected.length;for(let i=0;i<previousSelected.length;i++){previousSelected[i]=context.selected[i];previousSelectedRoots[i]=context.selected[i].mesh;}
         context.selectedRoots.clear();for(const unit of context.selected)context.selectedRoots.add(unit.mesh);
     }
     visibility?.begin(camera,renderer);
-    const demand=camera.isOrthographicCamera?generation:undefined;
+    let demand=camera.isOrthographicCamera?generation:undefined;
+    if(visibility?.perspectiveReuse&&context.fpv&&camera.isPerspectiveCamera){
+        // The size rule depends on view-space depth, not the entire camera
+        // matrix. A stationary eye or lateral pan can leave that plane intact.
+        // Match exactly: rounding here could straddle the screen-error limit.
+        const m=camera.matrixWorldInverse.elements;
+        if(perspectiveGeneration!==generation||perspectiveDepth[0]!==m[2]||perspectiveDepth[1]!==m[6]||
+           perspectiveDepth[2]!==m[10]||perspectiveDepth[3]!==m[14]||perspectiveDepth[4]!==camera.near){
+            perspectiveGeneration=generation;perspectiveDepth[0]=m[2];perspectiveDepth[1]=m[6];
+            perspectiveDepth[2]=m[10];perspectiveDepth[3]=m[14];perspectiveDepth[4]=camera.near;
+            perspectiveDemand={};
+        }
+        demand=perspectiveDemand;
+    }
     if(index){const list=index.list(state.scene);for(const lod of list.lods)if(!lod.autoUpdate){
         if(visibility&&!visibility.allow(lod)){stats.culled++;continue;}
         if(visibility?.reuse?.(lod,demand)){stats.reused++;continue;}

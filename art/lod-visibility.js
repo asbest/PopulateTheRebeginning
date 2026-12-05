@@ -16,6 +16,7 @@ export function createLodVisibility(T,state,index,transforms){
    clip.multiplyMatrices(c.projectionMatrix,c.matrixWorldInverse);f.setFromProjectionMatrix(clip);shadows.push(f);
   }
   stats.shadowFallback=unknownShadow;
+  const tight=state.isFPV&&camera.isPerspectiveCamera&&this.perspectiveBounds;
   for(const key in state.chunks){const chunk=state.chunks[key],list=index.list(chunk),version=transforms.version(chunk),land=chunk.children[0]?.geometry.attributes.position;
    let e=chunks.get(chunk);
    if(!e){e={chunk,members:[],sphere:new T.Sphere(),box:new T.Box3(),matrix:new T.Matrix4(),needed:true};chunks.set(chunk,e);}
@@ -52,13 +53,15 @@ export function createLodVisibility(T,state,index,transforms){
    if(dirty)e.demand=undefined;
    e.revision=list.revision;e.version=version;e.land=land;e.landVersion=land?.version;
    const usesShadowFrustum=!(e.onlyTrees&&state.staticShadowStats?.mode==='baked');
-   e.needed=moving||e.unsafe||usesShadowFrustum&&unknownShadow||cameraFrustum.intersectsSphere(e.sphere);
-   if(usesShadowFrustum)for(let i=0;!e.needed&&i<shadows.length;i++)e.needed=shadows[i].intersectsSphere(e.sphere);
+   e.needed=moving||e.unsafe||usesShadowFrustum&&unknownShadow||
+       (tight?cameraFrustum.intersectsBox(e.box):cameraFrustum.intersectsSphere(e.sphere));
+   if(usesShadowFrustum)for(let i=0;!e.needed&&i<shadows.length;i++)
+    e.needed=tight?shadows[i].intersectsBox(e.box):shadows[i].intersectsSphere(e.sphere);
    if(e.unsafe||moving)stats.unsafeChunks++;
    if(e.needed)stats.visibleChunks++;else stats.skippedChunks++;
   }
  }
- return {enabled:true,stats,begin,
+ return {enabled:true,perspectiveBounds:true,perspectiveReuse:true,stats,begin,
   allow(node){const e=owners.get(node);return !this.enabled||!e||!e.chunk.parent||e.needed;},
   allowChunk(chunk){return !this.enabled||chunks.get(chunk)?.needed!==false;},
   castsIntoShadow(mesh){
@@ -69,7 +72,8 @@ export function createLodVisibility(T,state,index,transforms){
   reuse(node,demand){
    const e=owners.get(node);
    if(!this.enabled||demand===undefined||!e?.stable||!e.chunk.parent||e.pending)return false;
-   // All members of a visible chunk share the same orthographic screen scale.
+   // Every stable member has the same LOD input as on the last visit when
+   // the orthographic scale or exact perspective depth plane is unchanged.
    if(e.decisionFrame!==frame){e.decisionFrame=frame;e.reuse=e.demand===demand;e.demand=demand;}
    return e.reuse;
   }

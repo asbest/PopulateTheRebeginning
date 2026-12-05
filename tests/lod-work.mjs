@@ -66,3 +66,49 @@ walkLod.scale.setScalar(1.15);scene.updateMatrixWorld(true);
 walk(3);assert.equal(walkLod.userData.activeLod,1);
 assert(walk(2));assert.equal(walkLod.userData.activeLod,0);
 console.log('PASS first-person steps reuse LOD decisions while the current mesh stays within the pixel error budget');
+
+const sideScene=new T.Scene(),sideIndex=createSceneIndex(),sideTransforms=createStaticTransforms(sideIndex);
+sideTransforms.bind(sideScene);
+const sideState={scene:sideScene,chunks:{},selectedUnits:[],isFPV:true};
+const sideRenderer={domElement:{height:600},shadowMap:{enabled:false}};
+const sideVisibility=createLodVisibility(T,sideState,sideIndex,sideTransforms);
+const sideCamera=new T.PerspectiveCamera(60,1,.1,100);
+const sideChunk=(x,z,heights)=>{
+    const chunk=new T.Group();
+    chunk.position.set(x,0,z);
+    chunk.add(new T.Mesh(new T.PlaneGeometry(40,40),new T.MeshBasicMaterial()));
+    for(const y of heights){
+        const lod=new T.LOD();lod.position.y=y;
+        for(let i=0;i<3;i++)lod.addLevel(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()),i*30);
+        configureLod(T,lod,1);chunk.add(lod);
+    }
+    sideScene.add(chunk);sideTransforms.add(chunk);sideState.chunks[x]=chunk;
+    return chunk;
+};
+const inline=sideChunk(0,-12,[0]),tall=sideChunk(14,-12,[-9,9]),inlineLod=inline.children[1];
+function runSide(){
+    sideCamera.updateMatrixWorld(true);sideScene.updateMatrixWorld(true);
+    beginLod(sideCamera,sideRenderer,sideState,sideIndex,sideVisibility);
+    return {...sideState.modelLodStats};
+}
+sideVisibility.perspectiveBounds=false;
+assert.equal(runSide().culled,0,'old sphere intersects the side plane');
+sideVisibility.perspectiveBounds=true;
+assert.equal(runSide().culled,2,'tight bounds exclude the entire tall chunk');
+assert.equal(runSide().checked,0);
+sideCamera.position.x=.5;
+assert.equal(runSide().checked,0,'sideways pan leaves the depth plane unchanged');
+sideCamera.position.z=-1;
+assert.equal(runSide().checked,1,'forward movement must recheck the model');
+sideCamera.rotateY(.02);
+assert.equal(runSide().checked,1,'turning changes the depth plane');
+inlineLod.scale.setScalar(2);
+assert.equal(runSide().checked,1,'a local scale change must recheck the model');
+sideState.selectedUnits=[{mesh:inlineLod}];
+assert.equal(runSide().checked,1,'selection changes must recheck the model');
+sideCamera.near=1;sideCamera.updateProjectionMatrix();
+assert.equal(runSide().checked,1,'a near-plane change invalidates the reuse');
+sideCamera.position.x=14;sideCamera.rotation.y=0;
+runSide();
+assert(sideVisibility.allow(tall.children[1]),'lateral motion still refreshes camera culling');
+console.log('PASS first-person chunk LOD skips tighter off-screen bounds and unchanged depth; movement, scale, selection and clipping invalidate reuse');
