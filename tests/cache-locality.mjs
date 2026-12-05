@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import * as T from '../vendor/three.module.js';
-import {invalidateHeightChunks} from '../art/height-cache.js';
+import {invalidateHeightBounds,invalidateHeightChunks} from '../art/height-cache.js';
 import {optimizeVertexFetch} from '../art/vertex-fetch.js';
 import {createTerrainHeight} from '../art/terrain-height.js';
 const key=(x,z)=>((Math.round(x*10)<<16)|(Math.round(z*10)&65535));
 const cache=new Map([[key(0,0),1],[key(-20,-20),2],[key(100,100),3]]);
 invalidateHeightChunks(cache,new Set(['0,0']),40);assert.equal(cache.size,1);assert.equal(cache.get(key(100,100)),3);
+const local=new Map([[-3.1,-1.2],[-3,-1.2],[-2.9,1.9],[2.1,2],[-2.9,2.1],[12,12]].map(([x,z])=>[key(x,z),1]));
+invalidateHeightBounds(local,{minX:-3,minZ:-2,maxX:2,maxZ:2});
+assert.deepEqual([...local.keys()],[key(-3.1,-1.2),key(2.1,2),key(-2.9,2.1),key(12,12)]);
 const state={heightCache:new Map(),simplex:null,terrainMods:new Map(),matchSettings:{}};
 for(let i=0;i<20000;i++)state.heightCache.set(i,0);
 const field=createTerrainHeight({state,CONFIG:{TERRAIN:{}},WATER_LEVEL:1});field.getHeight(-1,-1);

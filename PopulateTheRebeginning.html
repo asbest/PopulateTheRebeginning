@@ -749,7 +749,7 @@ import { createStaticTransforms } from './art/static-transforms.js';
 import { createTerrainRefresh } from './art/terrain-refresh.js';
 import { createHudCache } from './art/hud-cache.js';
 import { createPerformanceDiagnostics } from './art/performance-diagnostics.js';
-import { invalidateHeightChunks } from './art/height-cache.js';
+import { invalidateHeightBounds, invalidateHeightChunks } from './art/height-cache.js';
 import { createInstanceWriter } from './art/instance-writer.js';
 import { createCharacterBatches } from './art/character-batches.js';
 import { createFirstPersonStaff } from './art/first-person-staff.js';
@@ -4797,8 +4797,12 @@ function prefetchWalkingTerrain(time,stream=TerrainStream){
     PerformanceDiagnostics.event('terrainPrefetch',0,stream.stats.prefetched-prefetched);
 }
 
-function updateChunks(force = false, specificChunks = null) {
-    if(force){invalidateHeightChunks(state.heightCache,specificChunks,CHUNK_SIZE);state.navigationVersion++;}
+function updateChunks(force = false, specificChunks = null, heightBounds = null) {
+    if(force){
+        if(heightBounds)invalidateHeightBounds(state.heightCache,heightBounds);
+        else invalidateHeightChunks(state.heightCache,specificChunks,CHUNK_SIZE);
+        state.navigationVersion++;
+    }
     if (!chunkTerrainMat) initTerrainResources();
 
     // Terrain edits refresh existing surfaces and collision immediately.
@@ -9560,7 +9564,7 @@ function createBuilding(type, x, z, faction = 0, autoUpdate = true, isLoading = 
 
     // Auto-Leveling
     if(!isLoading) {
-        const modifiedChunks = terrainChunksInBounds(x-radius-1,z-radius-1,x+radius+1,z+radius+1);
+        let minX=Infinity,minZ=Infinity,maxX=-Infinity,maxZ=-Infinity;
         for(let ix = Math.floor(x - radius); ix <= Math.ceil(x + radius); ix++) {
             for(let iz = Math.floor(z - radius); iz <= Math.ceil(z + radius); iz++) {
                 const dist = Math.sqrt((ix-x)**2 + (iz-z)**2);
@@ -9569,11 +9573,20 @@ function createBuilding(type, x, z, faction = 0, autoUpdate = true, isLoading = 
                     const naturalH = getBaseHeight(ix, iz);
                     const targetMod = baseH - naturalH;
                     state.terrainMods.set(key, targetMod);
+                    minX=Math.min(minX,ix);minZ=Math.min(minZ,iz);
+                    maxX=Math.max(maxX,ix);maxZ=Math.max(maxZ,iz);
                 }
             }
         }
-        invalidateHeightChunks(state.heightCache,modifiedChunks,CHUNK_SIZE);
-        if(autoUpdate) updateChunks(true, modifiedChunks);
+        // Preserve cached samples beyond the interpolation support: refreshing
+        // trees, flowers and cover must not recompute the rest of the island.
+        const heightBounds={minX:minX-1,minZ:minZ-1,maxX:maxX+1,maxZ:maxZ+1};
+        if(autoUpdate){
+            // Preserve the established set of geometry, decoration and collider
+            // refreshes (including both owners of shared chunk-edge vertices).
+            const modifiedChunks=terrainChunksInBounds(x-radius-1,z-radius-1,x+radius+1,z+radius+1);
+            updateChunks(true,modifiedChunks,heightBounds);
+        }else invalidateHeightBounds(state.heightCache,heightBounds);
     }
 
     const group = new THREE.Group();
