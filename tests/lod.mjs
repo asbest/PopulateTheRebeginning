@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import * as T from '../vendor/three.module.js';
 globalThis.window={addEventListener(){}};globalThis.location={protocol:'http:'};globalThis.localStorage={getItem:()=>null};
-const {compactWaterIndices,terrainIndices,createTerrainLod}=await import('../art/terrain-lod.js');
+const {compactWaterIndices,coveredWaterIndices,terrainIndices,createTerrainLod}=await import('../art/terrain-lod.js');
 const {createOverviewDetails,grassIndices}=await import('../art/overview-details.js');
 const {createFirstPersonGrass}=await import('../art/first-person-grass.js');
 const {chooseLod}=await import('../art/lod-policy.js');
@@ -218,6 +218,7 @@ await prepare();
 assert(lod.stats.visible.occludedWaterTriangles>0);
 assert.equal(chunk.children[3].geometry.index.count/3,authoritative.count/3-lod.stats.visible.occludedWaterTriangles);
 renderer.domElement.height=600;
+lod.coveredWaterOcclusion=false;
 await prepare();
 assert.notEqual(chunk.children[2].geometry.index,land.index);
 assert.equal(lod.stats.visible.occludedWaterTriangles,0,'water must stop using exact occlusion when land LOD changes without moving the camera');
@@ -245,3 +246,28 @@ await Promise.all(queue.splice(0).map(run=>run()));
 movingLod.update(movingCamera,renderer);
 assert(queue.length>0&&queue.length<=12);
 console.log('PASS first-person terrain queues are bounded, skip work left behind and resume preparation in view');
+
+// A real rendered coarse land fan covers all dry interior water, but a
+// low vertex on that very fan makes overlapping water triangles unsafe.
+{
+ const plane=new T.PlaneGeometry(40,40,80,80);plane.rotateX(-Math.PI/2);
+ const pos=plane.attributes.position;
+ for(let i=0;i<pos.count;i++)pos.setY(i,3);
+ const renderLand=terrainIndices(T,plane,80,8,false,0,.8,true);
+ const base=plane.index;
+ assert(renderLand.simplified>0);
+ const reduced=coveredWaterIndices(T,pos,renderLand.attribute,base,80,0);
+ assert.equal(reduced.occludedTriangles,72*72*2);
+ const isSubsequence=(a,b)=>{let j=0;for(let i=0;i<b.length;i+=3)if(a[j]===b[i]&&a[j+1]===b[i+1]&&a[j+2]===b[i+2])j+=3;return a.length===j;};
+ assert(isSubsequence(reduced.attribute.array,base.array));
+ const low=40*81+40;
+ assert(renderLand.attribute.array.includes(low));
+ pos.setY(low,-2);
+ const partial=coveredWaterIndices(T,pos,renderLand.attribute,base,80,0);
+ assert(partial.occludedTriangles<reduced.occludedTriangles);
+ assert(partial.attribute.array.includes(low));
+ assert(isSubsequence(partial.attribute.array,base.array));
+ for(let i=0;i<pos.count;i++)pos.setY(i,-2);
+ assert.equal(coveredWaterIndices(T,pos,renderLand.attribute,base,80,0),null);
+}
+console.log('PASS exact water-index filtering keeps shore, borders and triangles crossing low simplified terrain');
