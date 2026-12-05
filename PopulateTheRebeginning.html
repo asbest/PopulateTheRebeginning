@@ -738,6 +738,7 @@ import { createShadowCache } from './art/shadow-cache.js';
 import {createTerrainLod} from './art/terrain-lod.js';
 import {createOverviewDetails} from './art/overview-details.js';
 import {createFlowerOverview} from './art/flower-overview.js';
+import {createFlowerVisibility} from './art/flower-visibility.js';
 import {createBakedStatics} from './art/baked-statics.js';
 import {installTreeShadowCache} from './art/tree-shadow-cache.js';
 import {createGrassBatches} from './art/grass-batches.js';
@@ -4705,6 +4706,7 @@ function disposeChunkGeometry(chunk) {
         stagedWalkingTerrain.delete(key);
         for(const phase of ['decorations','collider'])Art.resources.cancel('walking-'+phase+'/'+chunk.uuid);
     }
+    FlowerVisibility.release(chunk);
     FlowerOverview.release(chunk);
     removeChunkTreeObstacles(chunk);
     for(const tree of chunk.userData?.trees||[])restoreTree(tree);
@@ -6188,6 +6190,8 @@ window.TerrainLod=TerrainLod;
 const OverviewDetails=createOverviewDetails(THREE,state,()=>groundCoverGrassGeo);
 const FlowerOverview=createFlowerOverview(THREE,state,()=>FlowerPalette,()=>AssetCache.mats.flowerPetalBase,
     mesh=>SettlementPreparation.prepareRoot(mesh,false,false,false,true,-.5));
+const FlowerVisibility=createFlowerVisibility(THREE,state,
+    mesh=>SettlementPreparation.prepareRoot(mesh,false,false,false,true,-.5,null,true));
 const BakedStatics=createBakedStatics(THREE,state,SceneIndex,{chunkSize:CHUNK_SIZE,heightAt:getSurfaceHeight,
     waterLevel:()=>VISUAL_WATER_LEVEL});
 let TreeShadowCache;
@@ -11529,6 +11533,7 @@ async function init() {
             TerrainLod.update(camera,renderer);now=performance.now();BattleProfiler.add('terrainLod',now-previous);previous=now;
             OverviewDetails.update(camera,renderer);
             FlowerOverview.update(camera,renderer);
+            FlowerVisibility.update(camera,FlowerOverview.bloomFor);
             FirstPersonGrass.update(camera,renderer);
             now=performance.now();BattleProfiler.add('overviewDetails',now-previous);previous=now;
             if(GrassBatches.enabled||GrassBatches.stats.batches)GrassBatches.update(camera);
@@ -11538,6 +11543,7 @@ async function init() {
             BattleProfiler.add('batching',now-start);
         };
         state.scene.onAfterRender=()=>{
+            FlowerVisibility.restore();
             FirstPersonGrass.restore();if(GrassBatches.enabled)GrassBatches.restore();
             OverviewDetails.restore();
         };
@@ -11696,7 +11702,7 @@ async function init() {
         if(document.getElementById('story-overlay').style.display!=='flex')state.controlTutorial.start();
 
         if (new URLSearchParams(location.search).has('test')) {
-            window.gameTestAPI = { CONFIG, restoreTerrainNoise, LightningFx, SettlementPreparation, ResourceBudget:Art.resources, GpuTimer, TerrainKernel, terrainWorkerSnapshot, TerrainStream, PerformanceDiagnostics, CombatEffectsBudget, prefetchWalkingTerrain, SceneIndex, StaticTransforms, LodVisibility, TerrainRefresh, ShadowCache, SceneryBatches, BuildingBatches, OverviewDetails, FlowerOverview, BakedStatics, FirstPersonGrass, firstPersonTextureRoots, TreeShadowCache, GrassBatches, createChunk, updateChunkGeometry, updateChunkWater, updateLightningSky, SoundManager, Locomotion, PathWorker, CharacterBatches, BattleWork, BattleProfiler, CritterManager, CloudManager, WaterSprayManager, SurfaceMarks, HitPulseManager, FirewarriorFlames, FireballFxManager, HealingFx, Fireball, SpellWindup, combatRange, combatLineClear, burnTreesAt, updateTreeRegrowth, onWheel, onPointerMove, onTouchMove, handleTap, updateCameraZoom, getBaseHeight, forEachTreeSite, forEachPalmSite, createRitualSite, applyTotemAura, findWorshipShaman, updateWorship, updateFaith, changeFaith, faithManaMultiplier, peaceTimeRemaining, isPeaceTime, terrainSpeedFactor, getSurfaceHeight, updateChunkPhysics, executeSpell, performAction, createBuilding, modifyTerrain, updateChunks, findNearestLand, aiDryHeight, updateUI, updateUnitList, updateContextMenus, updateRangeRing, SpatialHash, BuildingSpatialHash, updateCampaignMission, campaignMissionComplete, getCampaignMissionRule, campaignObjectiveSteps };
+            window.gameTestAPI = { CONFIG, restoreTerrainNoise, LightningFx, SettlementPreparation, ResourceBudget:Art.resources, GpuTimer, TerrainKernel, terrainWorkerSnapshot, TerrainStream, PerformanceDiagnostics, CombatEffectsBudget, prefetchWalkingTerrain, SceneIndex, StaticTransforms, LodVisibility, TerrainRefresh, ShadowCache, SceneryBatches, BuildingBatches, OverviewDetails, FlowerOverview, FlowerVisibility, BakedStatics, FirstPersonGrass, firstPersonTextureRoots, TreeShadowCache, GrassBatches, createChunk, updateChunkGeometry, updateChunkWater, updateLightningSky, SoundManager, Locomotion, PathWorker, CharacterBatches, BattleWork, BattleProfiler, CritterManager, CloudManager, WaterSprayManager, SurfaceMarks, HitPulseManager, FirewarriorFlames, FireballFxManager, HealingFx, Fireball, SpellWindup, combatRange, combatLineClear, burnTreesAt, updateTreeRegrowth, onWheel, onPointerMove, onTouchMove, handleTap, updateCameraZoom, getBaseHeight, forEachTreeSite, forEachPalmSite, createRitualSite, applyTotemAura, findWorshipShaman, updateWorship, updateFaith, changeFaith, faithManaMultiplier, peaceTimeRemaining, isPeaceTime, terrainSpeedFactor, getSurfaceHeight, updateChunkPhysics, executeSpell, performAction, createBuilding, modifyTerrain, updateChunks, findNearestLand, aiDryHeight, updateUI, updateUnitList, updateContextMenus, updateRangeRing, SpatialHash, BuildingSpatialHash, updateCampaignMission, campaignMissionComplete, getCampaignMissionRule, campaignObjectiveSteps };
         }
     } catch(e) {
         console.error("Init failed:", e);

@@ -65,6 +65,7 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
                 overviewDetails:state.overviewDetailStats?{...state.overviewDetailStats}:null,
                 staticShadows:state.staticShadowStats?{...state.staticShadowStats}:null,
                 flowerOverview:state.flowerOverviewStats?{...state.flowerOverviewStats}:null,
+                flowerVisibility:state.flowerVisibilityStats?{...state.flowerVisibilityStats}:null,
                 firstPersonGrass:state.firstPersonGrassStats?{...state.firstPersonGrassStats}:null,
                 firstPersonTextureScan:textures?{roots:textures.scopedRoots,meshes:textures.scopedMeshes}:null,
                 treeShadowCache:state.treeShadowCacheStats?{...state.treeShadowCacheStats}:null,

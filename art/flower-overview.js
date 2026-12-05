@@ -9,7 +9,7 @@ export function createFlowerOverview(T,state,palette,material,prepare){
     const sphere=new T.Sphere(),clip=new T.Matrix4(),frustum=new T.Frustum(),box=new T.Box3();
     const stats={chunks:0,blooms:0,savedTriangles:0,pending:0};
     state.flowerOverviewStats=stats;
-    const api={enabled:true,stats,update,release};
+    const api={enabled:true,stats,update,release,bloomFor:chunk=>records.get(chunk)?.mesh};
     const layer=29;
 
     function showOriginal(record){
