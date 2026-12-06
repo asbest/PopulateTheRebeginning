@@ -95,7 +95,7 @@ export function createCharacters(T,art) {
         return renderGeometry.get(source);
     }
     function mesh(parent,g,m,pos=[0,0,0],scale=[1,1,1],name='Detail') {
-        const n=new T.Mesh(g,m);n.name=name;n.position.set(...pos);n.scale.set(...scale);n.castShadow=n.receiveShadow=true;
+        const n=new T.Mesh(g,m);n.name=name;n.position.set(...pos);n.scale.set(...scale);n.castShadow=n.receiveShadow=true;n.userData.rigidCharacterPart=true;
         sourceGeometry.set(n,g);
         parent.add(n);return n;
     }

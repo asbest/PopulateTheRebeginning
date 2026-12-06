@@ -8032,6 +8032,7 @@ window.Humanoid = class Humanoid {
             if(this.hairMat)this.hairMat.color.setHex([0x211914,0x4b2d1d,0x7a4327,0xc36f32][(variantSeed>>>3)%4]).convertSRGBToLinear();
             if(this.torso)this.torso.scale.x=.96+((variantSeed>>>6)%9)*.01;
         }
+        CharacterBatches.register(this);
         if(type!=='airship'){this.contactShadow=createContactShadow(type==='shaman' ? .62 : .47);this.mesh.add(this.contactShadow);}
 
         // Initialize at terrain height without arbitrary downward offset to prevent foot clipping
