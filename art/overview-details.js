@@ -72,19 +72,20 @@ export function createOverviewDetails(T,state,source=()=>null){
    mesh.geometry.setIndex(r.original);
   records.delete(mesh);
  }
- function update(camera,renderer){
+ function update(camera,renderer,view=null){
   restore();
   stats.full=stats.medium=stats.far=stats.savedTriangles=stats.visibleSavedTriangles=stats.visibleOmittedClumps=0;
-  clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);
+  if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);}
+  const main=view?.frustum||frustum;
   const tier=state.graphicsQuality?.tier,low=tier==='low',medium=tier==='medium';
   const ultra=tier==='ultra',firstPerson=state.isFPV&&camera.isPerspectiveCamera&&!ultra;
   const densityLod=api.enabled&&medium&&(!state.isFPV||firstPerson);
   const focus=firstPerson?camera.position:state.cameraLookAt;
-  for(const key in state.chunks){const layer=state.chunks[key].userData?.groundCover?.grass,mesh=layer?.mesh;if(!mesh)continue;
+  for(const chunk of view?.chunks||Object.values(state.chunks)){const layer=chunk.userData?.groundCover?.grass,mesh=layer?.mesh;if(!mesh)continue;
    const g=mesh.geometry,p=g.attributes.position;
    // Custom/replaced ground-cover geometry retains its original path.
    if(p?.count!==160||!g.index)continue;
-   const visible=mesh.visible&&mesh.layers.test(camera.layers)&&frustum.intersectsObject(mesh);
+   const visible=mesh.visible&&mesh.layers.test(camera.layers)&&(view?view.grassVisible(mesh):main.intersectsObject(mesh));
    if(firstPerson&&api.enabled&&!visible)continue;
    let r=records.get(mesh);
    if(!r||r.geometry!==g||r.positionVersion!==p.version){

@@ -745,6 +745,7 @@ import {createGrassBatches} from './art/grass-batches.js';
 import {createFirstPersonGrass} from './art/first-person-grass.js';
 import {beginLod} from './art/lod-policy.js';
 import {createLodVisibility} from './art/lod-visibility.js';
+import {createRenderView} from './art/render-view.js';
 import { createSceneIndex } from './art/scene-index.js';
 import { createStaticTransforms } from './art/static-transforms.js';
 import { createTerrainRefresh } from './art/terrain-refresh.js';
@@ -6181,6 +6182,8 @@ const CharacterBatches=createCharacterBatches(THREE,state,getSurfaceHeight,()=>C
 const SceneIndex=createSceneIndex();
 const StaticTransforms=createStaticTransforms(SceneIndex);
 const LodVisibility=createLodVisibility(THREE,state,SceneIndex,StaticTransforms);
+const RenderView=createRenderView(THREE);
+state.renderViewStats=RenderView.stats;
 const SceneryBatches=createSceneryBatches(THREE,state,SceneIndex);
 const BuildingBatches=createBuildingBatches(THREE,state,Art.resources,SceneIndex,SceneryBatches,
     mesh=>SettlementPreparation.prepareRoot(mesh,false,false,false,true,-.5),StaticTransforms);
@@ -11528,18 +11531,19 @@ async function init() {
             const start=performance.now();let previous=start,now;
             BakedStatics.update();
             now=performance.now();BattleProfiler.add('staticShadows',now-previous);previous=now;
-            beginLod(camera,renderer,state,SceneIndex,LodVisibility);
+            const view=RenderView.begin(camera,state.chunks);
+            beginLod(camera,renderer,state,SceneIndex,LodVisibility,view);
             now=performance.now();BattleProfiler.add('modelLod',now-previous);previous=now;
             BuildingBatches.update();now=performance.now();BattleProfiler.add('buildingBatches',now-previous);previous=now;
-            TerrainLod.update(camera,renderer);now=performance.now();BattleProfiler.add('terrainLod',now-previous);previous=now;
-            OverviewDetails.update(camera,renderer);
-            FlowerOverview.update(camera,renderer);
-            FlowerVisibility.update(camera,FlowerOverview.bloomFor);
-            FirstPersonGrass.update(camera,renderer);
+            TerrainLod.update(camera,renderer,view);now=performance.now();BattleProfiler.add('terrainLod',now-previous);previous=now;
+            OverviewDetails.update(camera,renderer,view);
+            FlowerOverview.update(camera,renderer,view);
+            FlowerVisibility.update(camera,FlowerOverview.bloomFor,view);
+            FirstPersonGrass.update(camera,renderer,view);
             now=performance.now();BattleProfiler.add('overviewDetails',now-previous);previous=now;
             if(GrassBatches.enabled||GrassBatches.stats.batches)GrassBatches.update(camera);
-            CharacterBatches.update(camera===state.camera,LodVisibility);now=performance.now();BattleProfiler.add('characterBatches',now-previous);previous=now;
-            SceneryBatches.update(camera===state.camera,LodVisibility);now=performance.now();BattleProfiler.add('sceneryBatches',now-previous);previous=now;
+            CharacterBatches.update(camera===state.camera,LodVisibility,camera===state.camera?view:null);now=performance.now();BattleProfiler.add('characterBatches',now-previous);previous=now;
+            SceneryBatches.update(camera===state.camera,LodVisibility,camera===state.camera?view:null);now=performance.now();BattleProfiler.add('sceneryBatches',now-previous);previous=now;
             ShadowCache.update(scene,camera,renderer,SceneIndex);now=performance.now();BattleProfiler.add('shadowCache',now-previous);
             BattleProfiler.add('batching',now-start);
         };
@@ -11703,7 +11707,7 @@ async function init() {
         if(document.getElementById('story-overlay').style.display!=='flex')state.controlTutorial.start();
 
         if (new URLSearchParams(location.search).has('test')) {
-            window.gameTestAPI = { CONFIG, restoreTerrainNoise, LightningFx, SettlementPreparation, ResourceBudget:Art.resources, GpuTimer, TerrainKernel, terrainWorkerSnapshot, TerrainStream, PerformanceDiagnostics, CombatEffectsBudget, prefetchWalkingTerrain, SceneIndex, StaticTransforms, LodVisibility, TerrainRefresh, ShadowCache, SceneryBatches, BuildingBatches, OverviewDetails, FlowerOverview, FlowerVisibility, BakedStatics, FirstPersonGrass, firstPersonTextureRoots, TreeShadowCache, GrassBatches, createChunk, updateChunkGeometry, updateChunkWater, updateLightningSky, SoundManager, Locomotion, PathWorker, CharacterBatches, BattleWork, BattleProfiler, CritterManager, CloudManager, WaterSprayManager, SurfaceMarks, HitPulseManager, FirewarriorFlames, FireballFxManager, HealingFx, Fireball, SpellWindup, combatRange, combatLineClear, burnTreesAt, updateTreeRegrowth, onWheel, onPointerMove, onTouchMove, handleTap, updateCameraZoom, getBaseHeight, forEachTreeSite, forEachPalmSite, createRitualSite, applyTotemAura, findWorshipShaman, updateWorship, updateFaith, changeFaith, faithManaMultiplier, peaceTimeRemaining, isPeaceTime, terrainSpeedFactor, getSurfaceHeight, updateChunkPhysics, executeSpell, performAction, createBuilding, modifyTerrain, updateChunks, findNearestLand, aiDryHeight, updateUI, updateUnitList, updateContextMenus, updateRangeRing, SpatialHash, BuildingSpatialHash, updateCampaignMission, campaignMissionComplete, getCampaignMissionRule, campaignObjectiveSteps };
+            window.gameTestAPI = { CONFIG, restoreTerrainNoise, LightningFx, SettlementPreparation, ResourceBudget:Art.resources, GpuTimer, TerrainKernel, terrainWorkerSnapshot, TerrainStream, PerformanceDiagnostics, CombatEffectsBudget, prefetchWalkingTerrain, SceneIndex, StaticTransforms, LodVisibility, RenderView, TerrainRefresh, ShadowCache, SceneryBatches, BuildingBatches, OverviewDetails, FlowerOverview, FlowerVisibility, BakedStatics, FirstPersonGrass, firstPersonTextureRoots, TreeShadowCache, GrassBatches, createChunk, updateChunkGeometry, updateChunkWater, updateLightningSky, SoundManager, Locomotion, PathWorker, CharacterBatches, BattleWork, BattleProfiler, CritterManager, CloudManager, WaterSprayManager, SurfaceMarks, HitPulseManager, FirewarriorFlames, FireballFxManager, HealingFx, Fireball, SpellWindup, combatRange, combatLineClear, burnTreesAt, updateTreeRegrowth, onWheel, onPointerMove, onTouchMove, handleTap, updateCameraZoom, getBaseHeight, forEachTreeSite, forEachPalmSite, createRitualSite, applyTotemAura, findWorshipShaman, updateWorship, updateFaith, changeFaith, faithManaMultiplier, peaceTimeRemaining, isPeaceTime, terrainSpeedFactor, getSurfaceHeight, updateChunkPhysics, executeSpell, performAction, createBuilding, modifyTerrain, updateChunks, findNearestLand, aiDryHeight, updateUI, updateUnitList, updateContextMenus, updateRangeRing, SpatialHash, BuildingSpatialHash, updateCampaignMission, campaignMissionComplete, getCampaignMissionRule, campaignObjectiveSteps };
         }
     } catch(e) {
         console.error("Init failed:", e);

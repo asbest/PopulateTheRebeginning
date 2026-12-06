@@ -24,16 +24,16 @@ export function createFlowerOverview(T,state,palette,material,prepare){
         if(record.mesh){chunk.remove(record.mesh);record.mesh.geometry.dispose();record.mesh.dispose();}
         records.delete(chunk);
     }
-    function update(camera,renderer){
+    function update(camera,renderer,view=null){
         stats.chunks=stats.blooms=stats.savedTriangles=0;
-        clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
-        frustum.setFromProjectionMatrix(clip);
+        if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);}
+        const main=view?.frustum||frustum;
         const limit=state.graphicsQuality?.vegetationPixelLimit??2;
         const tier=state.graphicsQuality?.tier,low=tier==='low',medium=tier==='medium';
         const ultra=tier==='ultra',firstPerson=state.isFPV&&camera.isPerspectiveCamera&&!ultra;
         const bloomLimit=(camera.isOrthographicCamera&&!ultra||firstPerson)
             ?(medium?7.5:3.5)*Math.max(1,renderer.getPixelRatio()):0;
-        for(const chunk of Object.values(state.chunks)){
+        for(const chunk of view?.chunks||Object.values(state.chunks)){
             const flowers=chunk.userData.flowers,stem=flowers?.stems,sourceBounds=stem?.geometry.boundingSphere;
             if(!sourceBounds)continue;
             let record=records.get(chunk);
@@ -45,7 +45,7 @@ export function createFlowerOverview(T,state,palette,material,prepare){
             sphere.copy(sourceBounds).applyMatrix4(stem.matrixWorld);
             const pixels=projectedCoverPixels(camera,renderer.domElement.height,stem,sphere,box);
             const hysteresis=record?.mesh?.visible?1.12:1;
-            if(!frustum.intersectsSphere(sphere)||!low&&pixels*.65>limit*hysteresis&&pixels*.32>bloomLimit*hysteresis){
+            if(!main.intersectsSphere(sphere)||!low&&pixels*.65>limit*hysteresis&&pixels*.32>bloomLimit*hysteresis){
                 if(record)showOriginal(record);
                 continue;
             }

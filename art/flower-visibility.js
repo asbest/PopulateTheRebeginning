@@ -96,24 +96,24 @@ export function createFlowerVisibility(T,state,prepare){
             .finally(()=>{stats.pending--;});
     }
 
-    function update(camera,bloomFor){
+    function update(camera,bloomFor,view=null){
         restore();stats.batches=stats.savedTriangles=0;
         if(!api.enabled||state.graphicsQuality?.tier!=='high'||!state.isFPV||!camera.isPerspectiveCamera)return;
-        clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
-        frustum.setFromProjectionMatrix(clip);
+        if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);}
+        const main=view?.frustum||frustum;
         const work={instances:800};
-        for(const chunk of Object.values(state.chunks)){
+        for(const chunk of view?.chunks||Object.values(state.chunks)){
             const flowers=chunk.userData.flowers;
             if(!chunk.parent||!chunk.visible||!flowers?.stems)continue;
             for(const source of [flowers.stems,flowers.centers,flowers.petals,flowers.tulips,bloomFor(chunk)]){
                 const g=source?.geometry;
                 if(!source?.visible||source.count<32||!g.boundingSphere||!g.attributes.aWindBase||
                    source.castShadow||source.receiveShadow||source.material.transparent||!source.frustumCulled||
-                   !source.layers.test(camera.layers)||!frustum.intersectsObject(source))continue;
+                   !source.layers.test(camera.layers)||!main.intersectsObject(source))continue;
                 // Interior patches need no per-instance bounds in the hot path.
                 if(source.coverBounds){
                     bounds.copy(source.coverBounds).applyMatrix4(source.matrixWorld);
-                    if(frustum.planes.every(plane=>{
+                    if(main.planes.every(plane=>{
                         const n=plane.normal;
                         point.set(n.x>0?bounds.min.x:bounds.max.x,n.y>0?bounds.min.y:bounds.max.y,n.z>0?bounds.min.z:bounds.max.z);
                         return plane.distanceToPoint(point)>0;
@@ -122,7 +122,7 @@ export function createFlowerVisibility(T,state,prepare){
                 const r=getRecord(chunk,source,work);
                 if(!r)continue;
                 let mask=0,count=0;
-                for(let i=0;i<4;i++)if(r.counts[i]&&frustum.intersectsBox(bounds.copy(r.cells[i]).applyMatrix4(source.matrixWorld))){
+                for(let i=0;i<4;i++)if(r.counts[i]&&main.intersectsBox(bounds.copy(r.cells[i]).applyMatrix4(source.matrixWorld))){
                     mask|=1<<i;count+=r.counts[i];
                 }
                 const saved=(source.count-count)*(g.index?.count??g.attributes.position.count)/3;

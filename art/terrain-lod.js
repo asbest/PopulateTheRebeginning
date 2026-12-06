@@ -181,7 +181,7 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
             });
         }
     }
-    function update(camera,renderer){
+    function update(camera,renderer,view=null){
         const height=renderer.domElement.height,focus=state.isFPV?camera.position:state.cameraLookAt;
         const tier=state.graphicsQuality?.tier;
         const changed=previousCamera!==camera||!world.equals(camera.matrixWorld)||!projection.equals(camera.projectionMatrix)||
@@ -239,7 +239,8 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
         stats.occludedWaterTriangles=0;
         stats.visible.full=stats.visible.medium=stats.visible.far=stats.visible.savedTriangles=stats.visible.occludedWaterTriangles=0;
         preparedWaterThisFrame=false;
-        clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);
+        if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);}
+        const main=view?.frustum||frustum;
         stats.cameraMode=state.isFPV?'first-person':camera.isOrthographicCamera?'orthographic':'perspective';
         stats.zoom=camera.zoom;stats.viewScale=state.viewScale;stats.viewportHeight=height;
         for(const e of entries){
@@ -247,7 +248,7 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
             // The land entry is selected first. A newly prepared land LOD can
             // change what covers the water even if the camera has not moved.
             const landIndex=e.landProxy?.geometry.index;
-            if(changed||e.dirty||e.coveringLandIndex!==landIndex)select(e,camera,height,focus,tier);else stats.reusedEntries++;
+            if(changed||e.dirty||e.coveringLandIndex!==landIndex)select(e,camera,height,focus,tier,main,view);else stats.reusedEntries++;
             e.coveringLandIndex=landIndex;
             stats[['full','medium','far'][e.current]]++;reasons[e.reason]++;
             stats.savedTriangles+=e.saved||0;
@@ -343,15 +344,23 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
         });
         return null;
     }
-    function select(e,camera,height,focus,tier){
+    function select(e,camera,height,focus,tier,main,view){
             stats.updatedEntries++;e.dirty=false;e.matrix.copy(e.chunk.matrixWorld);
             e.waitingForSlot=false;e.requestedKey=null;e.waitingStrategy=false;e.requestStrategyWater=false;e.requestCoveredWater=false;
             const g=e.source.geometry;
+            e.inView=e.shown&&e.proxy.layers.test(camera.layers)&&main.intersectsObject(e.proxy);
+            if(view&&(!api.enabled||!e.inView)){
+                view.stats.terrainProjectionSkips++;
+                // Off-camera entries always select the unchanged source index.
+                // Don't project their bounds, derive water policies or request GPU work.
+                e.reason=api.enabled?'offscreen':'disabled';
+                applySelection(e,g,null);
+                return;
+            }
             point.copy(e.source.position).applyMatrix4(e.chunk.matrixWorld);
             const pixels=projectedPixels(camera,height,point,0)*40;
             const overview=api.overviewEnabled&&!state.isFPV&&pixels<600;
             let selected=null;
-            e.inView=e.shown&&e.proxy.layers.test(camera.layers)&&frustum.intersectsObject(e.proxy);
             e.reason=!api.enabled?'disabled':!e.inView?'offscreen':
                 !overview&&Math.abs(point.x-focus.x)<45&&Math.abs(point.z-focus.z)<45?(state.isFPV?'firstPerson':'focus'):null;
             const low=tier==='low',cellSize=Math.abs(e.position.getX(1)-e.position.getX(0));
@@ -445,6 +454,9 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
                     e.reason='active';
                 }
             }
+            applySelection(e,g,selected);
+    }
+    function applySelection(e,g,selected){
             e.current=selected?(selected.step===8?2:1):0;e.selected=selected;
             e.saved=(g.index.count-(selected?.attribute.count||g.index.count))/3;
             e.source.visible=!api.enabled;e.proxy.visible=api.enabled&&selected?.attribute.count!==0;

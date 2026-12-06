@@ -202,7 +202,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         // Three allocates the first instance color array from the current count.
         blob.setColorAt(0,color.setRGB(.2,.2,.2));blob.count=0;scene.add(blob);
     }
-    function update(prepared=false,visibility=null){
+    function update(prepared=false,visibility=null,view=null){
         lodPrepared=prepared;
         const start=performance.now();restore();frame++;writer.reset();
         if(scene!==state.scene){dispose();scene=state.scene;}
@@ -224,7 +224,8 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             if(state.renderer?.shadowMap&&shadowMap!==state.renderer.shadowMap)bindShadowPass(state.renderer.shadowMap);
             const worldIsIdentity=scene.matrixWorld.equals(identity);
             inverse.copy(scene.matrixWorld).invert();
-            projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);
+            if(view)frustum.copy(view.frustum);
+            else{projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);}
             const cullEdges=firstPerson&&tier==='high'&&api.firstPersonCull&&state.renderer.shadowMap.type!==T.VSMShadowMap;
             const viewport=state.renderer.domElement,projectionScale=state.camera.projectionMatrix.elements;
             focalPixels=.5*Math.max(viewport.width*Math.abs(projectionScale[0]),viewport.height*Math.abs(projectionScale[5]));

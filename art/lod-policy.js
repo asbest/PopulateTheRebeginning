@@ -6,7 +6,7 @@ let previousDetail,previousHeight,previousProjection,previousCamera,previousFpv;
 const previousSelected=[],previousSelectedRoots=[];
 const perspectiveDepth=new Float64Array(5);
 let perspectiveGeneration=-1,perspectiveDemand;
-export function beginLod(camera,renderer,state,index,visibility=null){
+export function beginLod(camera,renderer,state,index,visibility=null,view=null){
     stats.checked=stats.updated=stats.reused=stats.culled=0;state.modelLodStats=stats;
     context.height=renderer.domElement.height;context.selected=state.selectedUnits||[];context.fpv=state.isFPV;
     const detail=graphicsSettings.profile.detail*graphicsSettings.detailScale;
@@ -20,7 +20,7 @@ export function beginLod(camera,renderer,state,index,visibility=null){
         previousSelected.length=previousSelectedRoots.length=context.selected.length;for(let i=0;i<previousSelected.length;i++){previousSelected[i]=context.selected[i];previousSelectedRoots[i]=context.selected[i].mesh;}
         context.selectedRoots.clear();for(const unit of context.selected)context.selectedRoots.add(unit.mesh);
     }
-    visibility?.begin(camera,renderer);
+    visibility?.begin(camera,renderer,view);
     let demand=camera.isOrthographicCamera?generation:undefined;
     if(visibility?.perspectiveReuse&&context.fpv&&camera.isPerspectiveCamera){
         // The size rule depends on view-space depth, not the entire camera
@@ -35,15 +35,25 @@ export function beginLod(camera,renderer,state,index,visibility=null){
         }
         demand=perspectiveDemand;
     }
-    if(index){const list=index.list(state.scene);for(const lod of list.lods)if(!lod.autoUpdate){
-        if(visibility&&!visibility.allow(lod)){stats.culled++;continue;}
-        if(visibility?.reuse?.(lod,demand)){stats.reused++;continue;}
-        stats.checked++;if(lod.update(camera)===false)stats.reused++;else stats.updated++;
-    }for(const root of list.visualLods){
-        if(visibility&&!visibility.allow(root)){stats.culled++;continue;}
-        if(visibility?.reuse?.(root,demand)){stats.reused++;continue;}
-        stats.checked++;if(root.userData.updateLod(camera)===false)stats.reused++;else stats.updated++;
-    }}
+    if(index){
+        const list=index.list(state.scene);
+        const visitLod=(lod,approved=false)=>{
+            if(lod.autoUpdate)return;
+            if(!approved&&visibility&&!visibility.allow(lod)){stats.culled++;return;}
+            if(visibility?.reuse?.(lod,demand)){stats.reused++;return;}
+            stats.checked++;if(lod.update(camera)===false)stats.reused++;else stats.updated++;
+        };
+        const visitVisual=(root,approved=false)=>{
+            if(!approved&&visibility&&!visibility.allow(root)){stats.culled++;return;}
+            if(visibility?.reuse?.(root,demand)){stats.reused++;return;}
+            stats.checked++;if(root.userData.updateLod(camera)===false)stats.reused++;else stats.updated++;
+        };
+        if(view&&visibility?.enabled&&visibility.visitGroups){
+            const skipped=visibility.visitGroups(list,visitLod,visitVisual);
+            stats.culled+=skipped;view.stats.lodCandidatesSkipped=skipped;
+        }
+        else{for(const lod of list.lods)visitLod(lod);for(const root of list.visualLods)visitVisual(root);}
+    }
 }
 export function projectedPixels(camera,height,position,margin=0){
     if(!camera.isPerspectiveCamera)return height*Math.abs(camera.projectionMatrix.elements[5])*.5;

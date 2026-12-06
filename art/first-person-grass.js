@@ -106,17 +106,18 @@ export function createFirstPersonGrass(T,state,overview){
         mesh.count=cell.count;mesh.visible=true;drawn.push(mesh);stats.cells++;
     }
 
-    function update(camera,renderer){
+    function update(camera,renderer,view=null){
         restore();stats.chunks=stats.cells=stats.culledInstances=stats.uploads=stats.detailTriangles=0;
         const tier=state.graphicsQuality?.tier;
         if(!api.enabled||!state.isFPV||!camera.isPerspectiveCamera||tier==='ultra'||tier==='low')return;
-        clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);
+        if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);}
+        const main=view?.frustum||frustum;
         const {width,height}=renderer.domElement,projection=camera.projectionMatrix.elements;
         const focal=.5*Math.max(width*Math.abs(projection[0]),height*Math.abs(projection[5]));
-        for(const chunk of Object.values(state.chunks)){
+        for(const chunk of view?.chunks||Object.values(state.chunks)){
             const layer=chunk.userData.groundCover?.grass,source=layer?.mesh;
             if(!chunk.parent||!chunk.visible||!source?.visible||!source.count||!source.geometry.attributes.aWindBase||
-               source.castShadow||source.receiveShadow||!source.instanceColor||!source.layers.test(camera.layers)||!frustum.intersectsObject(source))continue;
+               source.castShadow||source.receiveShadow||!source.instanceColor||!source.layers.test(camera.layers)||!(view?view.grassVisible(source):main.intersectsObject(source)))continue;
             const r=prepare(chunk,layer);
             sync(source,r);
             const original=r.geometry.index;
@@ -124,19 +125,19 @@ export function createFirstPersonGrass(T,state,overview){
             let visible=0,uploads=0,cells=0,savings=0,same=true,shared;
             const worldIdentity=source.matrixWorld.equals(identity);
             const worldScale=worldIdentity?1:source.matrixWorld.getMaxScaleOnAxis();
-            const view=worldIdentity?camera.matrixWorldInverse.elements:modelView.multiplyMatrices(camera.matrixWorldInverse,source.matrixWorld).elements;
+            const eye=worldIdentity?camera.matrixWorldInverse.elements:modelView.multiplyMatrices(camera.matrixWorldInverse,source.matrixWorld).elements;
             for(const cell of r.cells){
-                cell.visible=cell.count>0&&frustum.intersectsBox(worldIdentity?cell.box:projected.copy(cell.box).applyMatrix4(source.matrixWorld));
+                cell.visible=cell.count>0&&main.intersectsBox(worldIdentity?cell.box:projected.copy(cell.box).applyMatrix4(source.matrixWorld));
                 if(!cell.visible)continue;
                 const previous=cell.index;
                 cell.index=original;
                 if(variants){
                     // Bound perspective error across the entire quadrant, including the part closest to the eye.
                     const {center:{x,y,z},extent:{x:dx,y:dy,z:dz}}=cell;
-                    const depth=-(view[2]*x+view[6]*y+view[10]*z+view[14])-(Math.abs(view[2])*dx+Math.abs(view[6])*dy+Math.abs(view[10])*dz);
+                    const depth=-(eye[2]*x+eye[6]*y+eye[10]*z+eye[14])-(Math.abs(eye[2])*dx+Math.abs(eye[6])*dy+Math.abs(eye[10])*dz);
                     if(depth>camera.near){
-                        const side=(Math.abs(view[0]*x+view[4]*y+view[8]*z+view[12])+Math.abs(view[0])*dx+Math.abs(view[4])*dy+Math.abs(view[8])*dz)/depth;
-                        const vertical=(Math.abs(view[1]*x+view[5]*y+view[9]*z+view[13])+Math.abs(view[1])*dx+Math.abs(view[5])*dy+Math.abs(view[9])*dz)/depth;
+                        const side=(Math.abs(eye[0]*x+eye[4]*y+eye[8]*z+eye[12])+Math.abs(eye[0])*dx+Math.abs(eye[4])*dy+Math.abs(eye[8])*dz)/depth;
+                        const vertical=(Math.abs(eye[1]*x+eye[5]*y+eye[9]*z+eye[13])+Math.abs(eye[1])*dx+Math.abs(eye[5])*dy+Math.abs(eye[9])*dz)/depth;
                         const pixelsPerUnit=focal*cell.scale*worldScale*1.08/depth*Math.sqrt(1+side*side+vertical*vertical);
                         for(const {index,error} of variants)if(index.count<cell.index.count&&error*pixelsPerUnit<=(previous===index ? .9 : .75)){
                             cell.index=index;

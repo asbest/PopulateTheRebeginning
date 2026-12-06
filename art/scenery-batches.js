@@ -49,13 +49,13 @@ export function createSceneryBatches(T,state,index=null){
   material.customProgramCacheKey=()=>source.customProgramCacheKey()+'/tree-affine-v1';
   ownedMaterials.add(material);affineMaterials.set(source,material);return material;
  }
- function visitRoots(visit){
+ function visitRoots(visit,view=null){
   for(const b of state.buildings)if(!b.dead){
    if(b.visualMesh?.parent&&!b.visualMesh.userData.buildingBatchOwned)visit(b.visualMesh);
    if(b.constructionRig?.visible&&b.constructionRig.parent)visit(b.constructionRig);
    if(b.damageVisual?.visible&&b.damageVisual.parent)visit(b.damageVisual);
   }
-  for(const key in state.chunks){const chunk=state.chunks[key];
+  for(const chunk of view?.chunks||Object.values(state.chunks)){
    // The original meshes stay drawn when a chunk is skipped for batching.
    if(walkTreeVisibility&&!walkTreeVisibility.allowChunk(chunk))continue;
    for(const t of chunk.userData?.trees||[])if(t.mesh?.parent&&!t.burned)visit(t.mesh);
@@ -63,11 +63,11 @@ export function createSceneryBatches(T,state,index=null){
   }
  }
  function ancestorsVisible(root){for(let p=root.parent;p;p=p.parent)if(!p.visible)return false;return true;}
- function unchanged(){
+ function unchanged(view){
   if(!cached||!api.cacheEnabled||!api.enabled||scene!==state.scene||cachedWarming!==api.warming||cachedMinSavings!==api.minSavings||cachedTreeOptimization!==expandedTrees||
    !cachedCamera.equals(state.camera.matrixWorld)||!cachedProjection.equals(state.camera.projectionMatrix)||!cachedScene.equals(scene.matrixWorld))return false;
   let i=0,same=true;
-  visitRoots(root=>{if(observedRoots[i++]?.root!==root)same=false;});
+  visitRoots(root=>{if(observedRoots[i++]?.root!==root)same=false;},view);
   if(!same||i!==observedRoots.length)return false;
   for(const entry of observedRoots){
    // Unbatched originals remain fully live in the scene. Their edits cannot
@@ -175,7 +175,7 @@ export function createSceneryBatches(T,state,index=null){
    b.items.push(r);b.dirty ||= changed;b.used=frame;stats.parts++;
   }
  }
- function update(prepared=false,visibility=null){
+ function update(prepared=false,visibility=null,view=null){
   const walkTrees=prepared&&state.isFPV&&state.camera?.isPerspectiveCamera&&state.graphicsQuality?.tier==='high';
   walkTreeVisibility=walkTrees?visibility:null;
   const minimum=walkTrees?Math.min(24,api.minSavings):api.minSavings;
@@ -184,7 +184,7 @@ export function createSceneryBatches(T,state,index=null){
   const start=performance.now();stats.sourceChecks=stats.cacheSkippedRoots=0;stats.reused=false;
   const viewSteady=state.camera&&lastView.equals(state.camera.matrixWorld)&&lastProjection.equals(state.camera.projectionMatrix),wasCached=cached;
   if(state.camera){lastView.copy(state.camera.matrixWorld);lastProjection.copy(state.camera.projectionMatrix);}
-  if(unchanged()){stats.reason='cached';stats.cacheHits++;stats.reused=true;stats.uploads=0;stats.ms=performance.now()-start;return;}
+  if(unchanged(view)){stats.reason='cached';stats.cacheHits++;stats.reused=true;stats.uploads=0;stats.ms=performance.now()-start;return;}
   if(wasCached&&viewSteady)cacheCooldown=8;
   restore();frame++;
   if(scene!==state.scene){dispose();scene=state.scene;}
@@ -200,13 +200,18 @@ export function createSceneryBatches(T,state,index=null){
   cooldown=0;stats.cooldownFrames=0;lastBuildings=state.buildings.length;lastTerrainBuild=state.lastTerrainBuildAt;lastMinSavings=minimum;
   if(!state.renderer?.capabilities.isWebGL2&&!state.renderer?.extensions.get('ANGLE_instanced_arrays')){api.enabled=false;stats.fallback=true;stats.reason='unsupported';stats.ms=performance.now()-start;return;}
   try{
-   projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);
+   if(view)frustum.copy(view.frustum);
+   else{projection.multiplyMatrices(state.camera.projectionMatrix,state.camera.matrixWorldInverse);frustum.setFromProjectionMatrix(projection);}
    sunShadows=!!(state.renderer.shadowMap?.enabled&&state.sunLight?.castShadow);
    if(sunShadows){
-    const shadow=state.sunLight.shadow;shadow.updateMatrices(state.sunLight);
-    sunFrustum.copy(shadow.getFrustum());
+    const known=view&&visibility?.enabled&&visibility.shadowFor?.(state.sunLight);
+    if(known)sunFrustum.copy(known);
+    else{
+     const shadow=state.sunLight.shadow;shadow.updateMatrices(state.sunLight);
+     sunFrustum.copy(shadow.getFrustum());
+    }
    }
-   stats.unsupportedParts=0;visitedRoots.length=0;visitRoots(root=>{visitedRoots.push(root);collect(root);});stats.visitedRoots=visitedRoots.length;
+   stats.unsupportedParts=0;visitedRoots.length=0;visitRoots(root=>{visitedRoots.push(root);collect(root);},view);stats.visitedRoots=visitedRoots.length;
    let savings=0,buildingSavings=0;for(const b of buckets.values())if(b.items.length>=2){
     savings+=b.items.length-1;if(b.items[0].node.userData.mergedBuildingStatic)buildingSavings+=b.items.length-1;
    }
