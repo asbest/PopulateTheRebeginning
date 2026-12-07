@@ -71,14 +71,14 @@ export function createBattleWork({state,worker,findPath,walkable,treeConflict,ma
 }
 
 export function createBattleProfiler(){
-    const names=['frame','physics','simulation','ai','units','buildings','batching','render','other','frameSetup','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'],size=240;
+    const names=['frame','physics','simulation','ai','units','buildings','batching','render','renderRest','other','frameSetup','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'],size=240;
     const samples=Object.fromEntries(names.map(n=>[n,new Float32Array(size)]));
     let count=0,index=0,started=0,current={};
     return {
         get last(){return current;},
         begin(){started=performance.now();for(const name of names)current[name]=0;},
         add(name,time){current[name]=(current[name]||0)+time;},
-        end(){current.frame=performance.now()-started;current.other=Math.max(0,current.frame-current.physics-current.simulation-current.render);for(const n of names)samples[n][index]=current[n]||0;index=(index+1)%size;count=Math.min(size,count+1);},
+        end(){current.frame=performance.now()-started;current.renderRest=Math.max(0,current.render-current.batching);current.other=Math.max(0,current.frame-current.physics-current.simulation-current.render);for(const n of names)samples[n][index]=current[n]||0;index=(index+1)%size;count=Math.min(size,count+1);},
         reset(){count=index=0;},
         report(){return Object.fromEntries(names.map(n=>{const a=Array.from(samples[n].slice(0,count)).sort((a,b)=>a-b);return[n,{samples:count,medianMs:a[Math.floor(count*.5)]||0,p95Ms:a[Math.min(count-1,Math.floor(count*.95))]||0}];}));}
     };

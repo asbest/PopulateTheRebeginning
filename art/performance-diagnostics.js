@@ -9,7 +9,7 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
     let terrainRecording,landscapeFrame,landscapeSample,finalLandscapeSample;
     const shadowTimes=[];
     let shadowDrawFrames=0,peakShadowCalls=0;
-    const names=['frame','physics','simulation','ai','units','buildings','batching','render','other','frameSetup','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'];
+    const names=['frame','physics','simulation','ai','units','buildings','batching','render','renderRest','other','frameSetup','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'];
     function controls(){
         if(panel)return;
         panel=document.createElement('div');panel.id='performance-diagnostics';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Performance diagnostics');
@@ -76,9 +76,10 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
                 renderView:state.renderViewStats?{...state.renderViewStats}:null,
                 lodVisibility:state.lodVisibilityStats?{...state.lodVisibilityStats}:null},
             environment:{userAgent:navigator.userAgent,cores:navigator.hardwareConcurrency||null,memoryGB:navigator.deviceMemory||null,webgl2:!!renderer.capabilities.isWebGL2,adapter},
-            notes:['CPU render includes driver waits and batching; it is not GPU execution time.','AI, units and buildings are parts of simulation; batching is part of rendering. Do not add overlapping timings.','staticShadows, modelLod, buildingBatches, terrainLod, overviewDetails, characterBatches, sceneryBatches and shadowCache subdivide batching; do not add them to batching or render.','Normal gameplay only; paused/hidden frames end the recording. No automatic bottleneck diagnosis is inferred from FPS alone.',
+            notes:['CPU render includes batching and renderRest (renderer traversal, submission and driver work); neither measures GPU execution time.','AI, units and buildings are parts of simulation; batching is part of rendering. Do not add overlapping timings.','staticShadows, modelLod, buildingBatches, terrainLod, overviewDetails, characterBatches, sceneryBatches and shadowCache subdivide batching; do not add them to batching or render.','Normal gameplay only; paused/hidden frames end the recording. No automatic bottleneck diagnosis is inferred from FPS alone.',
                 'frameSetup and worldStreaming are parts of other. Landscape draw categories describe the last detailed sample. Detailed sampling is limited to once per second and the end of a complete recording. Shadow CPU timing, draw-frame count and peak calls cover the recording.',
                 'Slow frames show work recorded between samples. Event timings may overlap CPU phases and indicate coincidence, not causation. Shader program counts do not measure compilation time.',
+                'Scenery and character uploadValues count float32 components queued for partial instance-buffer updates in the sampled frame, not initial buffer allocations or measured GPU transfer time.',
                 'Terrain LOD and scenery counters describe the final frame. Terrain totals include loaded off-screen chunks; terrainLod.visible counts the camera frustum.',
                 'terrainLodRecording.activeFrames counts frames with simplification in the camera frustum; loadedActiveFrames also includes off-screen chunks. Reasons count frames with each loaded full-detail cause.']};
         pause();open();if(missingCpuFrames)status.textContent=report.measurementWarnings[0];output.value=JSON.stringify(report,null,2);copyButton.disabled=false;

@@ -34,13 +34,13 @@ try{
   scene.onBeforeRender=()=>batch.update();
   scene.onAfterRender=()=>{};
   const views=[];
-  function capture(enabled){
-   batch.rigidJoints=enabled;
+  function capture(enabled,resident=true){
+   batch.rigidJoints=enabled;batch.residentSlots=resident;
    const info=measureLandscapeDraws(renderer,scene,camera);
    const main=info.main.characters,shadow=info.shadows.characters;
    const bytes=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);
    gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
-   return {main,shadow,bytes,groups:batch.stats.rigidGroups,parts:batch.stats.rigidParts,instances:batch.stats.instances,uploads:batch.uploads.values,error:batch.matrixError()};
+   return {main,shadow,bytes,groups:batch.stats.rigidGroups,parts:batch.stats.rigidParts,instances:batch.stats.instances,uploads:batch.uploads.values,poseReuses:batch.stats.poseReuses,paletteReuses:batch.stats.paletteReuses,error:batch.matrixError()};
   }
   function measure(label){
    capture(false);
@@ -84,12 +84,26 @@ try{
    return result;
   };
   capture(false);const legacyPick=pick();capture(true);const optimizedPick=pick();
+  const residency=[];
+  for(const angle of [0,.5,.5,.75]){
+   drivePose(angle);
+   const from=capture(true,false);capture(true,true);const to=capture(true,true);
+   const different=from.bytes.reduce((sum,v,i)=>sum+(v!==to.bytes[i]),0);
+   residency.push({different,poseReuses:to.poseReuses,paletteReuses:to.paletteReuses,uploads:to.uploads,
+    calls:[from.main.calls,to.main.calls],shadows:[from.shadow.calls,to.shadow.calls]});
+  }
   batch.restore();
-  return {views,motionUploads,legacyPick,optimizedPick,tier:state.graphicsQuality.tier};
+  return {views,residency,motionUploads,legacyPick,optimizedPick,tier:state.graphicsQuality.tier};
  });
  console.log(JSON.stringify(report));
  assert.equal(report.tier,'high');
  assert(report.legacyPick>0);
+ for(const sample of report.residency){
+  assert.equal(sample.different,0,JSON.stringify(sample));
+  assert.equal(sample.uploads,0);
+  assert(sample.poseReuses>0&&sample.paletteReuses>0);
+  assert.equal(sample.calls[0],sample.calls[1]);assert.equal(sample.shadows[0],sample.shadows[1]);
+ }
  assert.equal(report.optimizedPick,report.legacyPick);
  assert(report.views.every(v=>v.b.groups>0));
  assert(report.motionUploads[1]<report.motionUploads[0],JSON.stringify(report));

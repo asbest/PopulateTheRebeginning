@@ -6,7 +6,7 @@ import {createCharacterJoints} from './character-joints.js';
 // bodies, weapon pivots and raycast geometry remain authoritative and intact.
 export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compactPart=node=>node.geometry,firstPersonPart=()=>null){
     const hiddenLayer=31,buckets=new Map(),materials=new Map(),records=new WeakMap(),parts=new WeakMap(),masked=new Map();
-    const writer=createInstanceWriter(T);
+    const writer=createInstanceWriter(T,true);
     const shadowProxy=createCharacterShadowProxy(T,writer);
     const inverse=new T.Matrix4(),matrix=new T.Matrix4(),color=new T.Color(),dummy=new T.Object3D();
     const identity=new T.Matrix4();
@@ -16,9 +16,9 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     const smallDetails=new Set(['Eye','Iris','UpperEyelid','Brow','Earring','NoseBridge','NoseTip','Mouth','BraidBead','Thumb','RitualBeads','MaskEyeSlit']);
     const joints=createCharacterJoints(T,node=>smallDetails.has(node.name));
     let scene,blob,shadowMap,frame=0,lodPrepared=false,shadowVisibility,focalPixels;
-    const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0,rigidGroups:0,rigidParts:0,ms:0,fallback:false};
+    const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0,rigidGroups:0,rigidParts:0,poseReuses:0,paletteReuses:0,matrixUploads:0,colorUploads:0,uploadValues:0,ms:0,fallback:false};
     state.characterBatchStats=stats;
-    const api={uploads:writer.stats,rigidJoints:true,register:joints.register,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,firstPersonCull:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
+    const api={uploads:writer.stats,residentSlots:true,rigidJoints:true,register:joints.register,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,firstPersonCull:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
     const textureKeys=['map','normalMap','roughnessMap','metalnessMap','alphaMap','aoMap','bumpMap','emissiveMap'];
     function restore(){
         for(const [part,mask]of masked)part.layers.mask=mask;
@@ -159,7 +159,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         const key=part.key;
         let b=buckets.get(key);
         if(!b){b={geometry,material:materials.get(mk),cast,receive,order,healthBar,compact:false,items:[],
-            shadowCount:0,mesh:null,capacity:0};buckets.set(key,b);}
+            shadowCount:0,slots:[],mesh:null,capacity:0};buckets.set(key,b);}
         b.compact ||= merged||geometry!==node.geometry;
         const end=b.items.length;
         if(needsShadow){
@@ -210,7 +210,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         partialShadowBatches.length=0;
         for(const b of buckets.values()){b.items.length=0;b.shadowCount=0;b.compact=false;if(b.mesh)b.mesh.visible=false;}
         if(blob){blob.count=0;blob.visible=false;}
-        Object.assign(stats,{parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0,rigidGroups:0,rigidParts:0});
+        Object.assign(stats,{parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0,rigidGroups:0,rigidParts:0,poseReuses:0,paletteReuses:0,matrixUploads:0,colorUploads:0,uploadValues:0});
         const animals=wildlife(),bunnies=animals?.bunnies||empty,birds=animals?.birds||empty;
         const tier=state.graphicsQuality?.tier||'high';
         const medium=tier==='medium';
@@ -300,6 +300,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 }
             }}
             for(const [key,b]of buckets){
+                if(!api.residentSlots)b.slots.length=0;
                 if(b.items.length<(api.warming||b.healthBar||b.compact?1:2)){
                     if(b.items.length&&b.cast&&!b.shadowCount)suppressShadow(b.items[0]);
                     if(!b.healthBar&&frame-b.used>300&&b.mesh){scene.remove(b.mesh);b.mesh.dispose();buckets.delete(key);}
@@ -310,7 +311,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                     // Reserve room for a full group hit during shader warmup.
                     const minCapacity=b.healthBar?128:api.warming?32:8;
                     b.capacity=2**Math.ceil(Math.log2(Math.max(minCapacity,b.items.length)));
-                    b.mesh=new T.InstancedMesh(b.geometry,b.material,b.capacity);b.mesh.name='Animated character batch';
+                    b.mesh=new T.InstancedMesh(b.geometry,b.material,b.capacity);b.mesh.name='Animated character batch';b.slots.length=0;
                     b.mesh.userData.landscapeKind='characters';
                     b.mesh.receiveShadow=b.receive;b.mesh.renderOrder=b.order;
                     b.mesh.frustumCulled=false;b.mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);scene.add(b.mesh);
@@ -319,8 +320,20 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 for(let i=0;i<b.items.length;i++){
                     const part=b.items[i];
                     const instance=worldIsIdentity?part.matrixWorld:matrix.multiplyMatrices(inverse,part.matrixWorld);
-                    writer.matrix(b.mesh,i,instance);
-                    writer.color(b.mesh,i,part.material.color);
+                    const tint=part.material.color;
+                    if(api.residentSlots){
+                        const slot=b.slots[i]??(b.slots[i]={pose:new T.Matrix4(),tint:new T.Color(),loaded:false});
+                        // Check final numeric values, not rig identity: animation,
+                        // material edits, scene transforms and slot changes stay exact.
+                        if(slot.loaded&&slot.pose.equals(instance))stats.poseReuses++;
+                        else{slot.pose.copy(instance);writer.matrix(b.mesh,i,instance);}
+                        if(slot.loaded&&slot.tint.equals(tint))stats.paletteReuses++;
+                        else{slot.tint.copy(tint);writer.color(b.mesh,i,tint);}
+                        slot.loaded=true;
+                    }else{
+                        writer.matrix(b.mesh,i,instance);
+                        writer.color(b.mesh,i,tint);
+                    }
                     if(part.members){for(const member of part.members)maskPart(member);}
                     else maskPart(part);
                 }
@@ -336,7 +349,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 }
             }
             stats.shadowProxyParts=shadowProxy.finish();
-            stats.farShadows=shadows;state.raycaster?.layers.enable(hiddenLayer);
+            stats.farShadows=shadows;stats.matrixUploads=writer.stats.matrixUploads;stats.colorUploads=writer.stats.colorUploads;stats.uploadValues=writer.stats.values;state.raycaster?.layers.enable(hiddenLayer);
         }catch(error){
             api.enabled=false;stats.fallback=true;partialShadowBatches.length=0;restore();
             shadowProxy.begin();

@@ -74,7 +74,46 @@ try{
   const dynamic=compare();houses[0].destroy(false);const destroyed=compare();
   batch.dispose();batch.enabled=false;render();const fallbackPixels=pixels();batch.enabled=true;render();const recovered=pixels();
   let recoveryError=0;for(let i=0;i<recovered.length;i++)if(Math.abs(fallbackPixels[i]-recovered[i])>8)recoveryError++;
-  return {steady,views,stats,reused,cacheChanges,matrixError,unchangedUploads,dynamic,destroyed,recoveryError:recoveryError/(w*h*4),fallback:batch.stats.fallback};
+  const {createSceneryBatches}=await import('./art/scenery-batches.js');
+  const {createSceneIndex}=await import('./art/scene-index.js');
+  // Isolate actual GL bytes for the same transition, with no terrain or
+  // simulation uploads competing for the measurement.
+  function residentProbe(residentSlots){
+   const scene=new THREE.Scene(),root=new THREE.Group(),sun=new THREE.DirectionalLight(0xffffff,1),geo=new THREE.BoxGeometry(),mat=new THREE.MeshStandardMaterial(),trees=[];
+   scene.add(root,sun,new THREE.AmbientLight(0xffffff,.45));sun.position.set(1,8,2);
+   for(let i=0;i<24;i++){const tree=new THREE.Mesh(geo,mat);tree.position.set(6+i%6*1.5,0,6+Math.floor(i/6)*1.5);root.add(tree);trees.push(tree);}
+   const camera=new THREE.OrthographicCamera(-12,12,10,-10,.1,100);camera.position.set(10,12,29);camera.lookAt(10,0,9);
+   const domain={scene,camera,renderer,buildings:[{visualMesh:root}],chunks:{}};
+   const probe=createSceneryBatches(THREE,domain,createSceneIndex());probe.minSavings=1;probe.cacheEnabled=false;probe.residentSlots=residentSlots;
+   const update=()=>{scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);probe.update();};
+   update();renderer.render(scene,camera);
+   const glSubData=gl.bufferSubData;
+   let bytes=0;
+   gl.bufferSubData=function(...args){
+    bytes+=args[4]===undefined?args[2].byteLength:args[4]*args[2].BYTES_PER_ELEMENT;
+    return glSubData.apply(this,args);
+   };
+   let result;
+   try{
+    camera.position.x+=.125;trees[7].position.y=.25;update();
+    const first={...probe.stats};
+    // Prepare twice before the draw: both edits must survive on WebGL.
+    trees[9].position.y=.5;update();
+    renderer.render(scene,camera);
+    result={first,bytes,pixels:pixels(),calls:renderer.info.render.calls,triangles:renderer.info.render.triangles};
+   }finally{gl.bufferSubData=glSubData;probe.dispose();geo.dispose();mat.dispose();}
+   return result;
+  }
+  const whole=residentProbe(false),resident=residentProbe(true);
+  let residentDifferences=0;
+  for(let i=0;i<whole.pixels.length;i++)if(whole.pixels[i]!==resident.pixels[i])residentDifferences++;
+  delete whole.pixels;delete resident.pixels;
+  if(residentDifferences||whole.calls!==resident.calls||whole.triangles!==resident.triangles||
+   whole.bytes!==24*16*4||resident.bytes!==33*4||resident.first.matrixBuilds!==1||resident.first.matrixReuses!==23)
+    throw Error('Resident scenery parity or actual WebGL upload mismatch '+JSON.stringify({whole,resident,residentDifferences}));
+  return {steady,views,stats,reused,cacheChanges,matrixError,unchangedUploads,dynamic,destroyed,recoveryError:recoveryError/(w*h*4),fallback:batch.stats.fallback,
+    residency:{legacyUploadBytes:whole.bytes,residentUploadBytes:resident.bytes,residentDifferences,calls:resident.calls,
+     firstLegacyMatrices:whole.first.matrixBuilds,firstResidentMatrices:resident.first.matrixBuilds}};
  });
  // Finished, premerged buildings contain fewer source parts. Verify actual
  // renderer savings and building instancing rather than the old raw-part count.
