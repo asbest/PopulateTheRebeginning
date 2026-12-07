@@ -63,8 +63,32 @@ async function watchSpellPress(target){
    button.addEventListener(type,event=>window.__spellPressEvents.push({type,pointerType:event.pointerType,button:event.button}));
  });
 }
+// Observe the actual UI transition in the page, rather than asking
+// Playwright to poll visibility on render frames while software WebGL is busy.
+async function observeIconName(target,selector){
+ await target.evaluate(selector=>{
+  const tooltip=document.getElementById('spell-name-tooltip'),icon=document.querySelector(selector);
+  if(!tooltip||!icon||tooltip.getAttribute('aria-hidden')!=='true')throw Error('Icon tooltip did not start hidden: '+selector);
+  window.__iconNameCapture=new Promise((resolve,reject)=>{
+   const stop=()=>{observer.disconnect();clearTimeout(deadline);};
+   const observer=new MutationObserver(()=>{
+    if(tooltip.getAttribute('aria-hidden')!=='false')return;
+    const rect=tooltip.getBoundingClientRect();
+    if(!rect.width||!rect.height||getComputedStyle(tooltip).visibility!=='visible')return;
+    stop();
+    resolve({name:tooltip.textContent,tip:rect.toJSON(),icon:icon.getBoundingClientRect().toJSON(),
+     svg:!!icon.querySelector('svg'),action:state.currentAction});
+   });
+   const deadline=setTimeout(()=>{stop();reject(Error('No visible icon tooltip for '+selector));},15000);
+   observer.observe(tooltip,{attributes:true,attributeFilter:['aria-hidden']});
+  });
+  // Input and evaluation use separate protocol commands. Keep an early
+  // timeout from becoming an unhandled rejection before the reader attaches.
+  window.__iconNameCapture.catch(()=>{});
+ },selector);
+}
 async function waitForSpellName(target){
- try{await target.locator('#spell-name-tooltip[aria-hidden="false"]').waitFor({state:'visible',timeout:15000});}
+ try{return await target.evaluate(()=>window.__iconNameCapture);}
  catch(error){
   const diagnostic=await target.evaluate(()=>({events:window.__spellPressEvents,
    oldButtonConnected:window.__heldSpellButton?.isConnected,
@@ -132,25 +156,35 @@ try {
     palms,shoreRocks,stored:localStorage.getItem('camera-view'),
     target:{x:(target.x+1)*window.innerWidth/2,y:(1-target.y)*window.innerHeight/2}};
   });
-  if(report.target.x>80&&report.target.x<1280&&report.target.y>35&&report.target.y<850)
-   await page.mouse.click(report.target.x,report.target.y);
-  report.selected=await page.evaluate(()=>state.selectedUnits.includes(state.shaman));
-  const movePoint=await page.evaluate(()=>{
-   const meshes=Object.values(state.chunks).map(chunk=>chunk.children[0]).filter(Boolean);
-   const p=state.shaman.mesh.position;
-   for(let dy=-100;dy<=140;dy+=40)for(let dx=-160;dx<=160;dx+=40){
-    const x=window.innerWidth/2+dx,y=window.innerHeight/2+dy;
-    state.raycaster.setFromCamera(new THREE.Vector2(x/window.innerWidth*2-1,1-y/window.innerHeight*2),state.camera);
-    const hit=state.raycaster.intersectObjects(meshes)[0];
-     if(hit&&hit.point.y>gameTestAPI.CONFIG.TERRAIN.WATER_LEVEL+.5&&Math.hypot(hit.point.x-p.x,hit.point.z-p.z)>3&&Math.hypot(hit.point.x-p.x,hit.point.z-p.z)<25)
-     return {x,y};
-   }
-   return null;
-  });
-  if(movePoint)await page.mouse.click(movePoint.x,movePoint.y,{button:'right'});
-  report.ordered=!!movePoint&&await page.evaluate(()=>!!(state.shaman.finalDest||state.shaman.target));
-  await page.screenshot({path:path.join(root,'test-results','browser-cinematic.png')});
-  await page.keyboard.press('c');
+  try{
+   if(report.target.x>80&&report.target.x<1280&&report.target.y>35&&report.target.y<850)
+    await page.mouse.click(report.target.x,report.target.y);
+   report.selected=await page.evaluate(()=>state.selectedUnits.includes(state.shaman));
+   const movePoint=await page.evaluate(()=>{
+    const meshes=Object.values(state.chunks).map(chunk=>chunk.children[0]).filter(Boolean);
+    const p=state.shaman.mesh.position;
+    for(let dy=-100;dy<=140;dy+=40)for(let dx=-160;dx<=160;dx+=40){
+     const x=window.innerWidth/2+dx,y=window.innerHeight/2+dy;
+     state.raycaster.setFromCamera(new THREE.Vector2(x/window.innerWidth*2-1,1-y/window.innerHeight*2),state.camera);
+     const hit=state.raycaster.intersectObjects(meshes)[0];
+      if(hit&&hit.point.y>gameTestAPI.CONFIG.TERRAIN.WATER_LEVEL+.5&&Math.hypot(hit.point.x-p.x,hit.point.z-p.z)>3&&Math.hypot(hit.point.x-p.x,hit.point.z-p.z)<25)
+      return {x,y};
+    }
+    return null;
+   });
+   if(movePoint)await page.mouse.click(movePoint.x,movePoint.y,{button:'right'});
+   report.ordered=!!movePoint&&await page.evaluate(()=>!!(state.shaman.finalDest||state.shaman.target));
+   // Capture one actual cinematic frame synchronously. A whole-page
+   // screenshot waits for the compositor while the game keeps drawing.
+   const png=await page.evaluate(()=>{
+    const {renderer,scene,camera}=state;
+    renderer.render(scene,camera);
+    if(!renderer.info.render.calls)throw Error('Cinematic camera rendered no scene draws');
+    return renderer.domElement.toDataURL('image/png').split(',')[1];
+   });
+   if(!png)throw Error('Cinematic frame capture was empty');
+   await fs.writeFile(path.join(root,'test-results','browser-cinematic.png'),Buffer.from(png,'base64'));
+  }finally{await page.keyboard.press('c');}
   report.shortcut=await page.evaluate(()=>state.cameraView==='strategy'&&state.camera===state.orthoCamera&&
    !document.getElementById('btn-camera-view'));
   if(report.view!=='cinematic'||!report.perspective||!report.selected||!report.ordered||report.palms<1||report.shoreRocks<1||report.stored!=='cinematic')
@@ -429,16 +463,13 @@ try {
   const point=await controlCenter(page,'#btn-blast');
   const before=await page.evaluate(()=>state.currentAction);
   await watchSpellPress(page);
+  await observeIconName(page,'#btn-blast');
   await page.mouse.move(point.x,point.y);
   await page.mouse.down();
   try{
-   await waitForSpellName(page);
-   const shown=await page.evaluate(()=>({name:document.getElementById('spell-name-tooltip').textContent,
-    icon:!!document.querySelector('#btn-blast svg'),action:state.currentAction,
-    tip:document.getElementById('spell-name-tooltip').getBoundingClientRect().toJSON(),
-    button:document.getElementById('btn-blast').getBoundingClientRect().toJSON()}));
-   if(shown.name!=='Blast (Fireball)\n10 mana'||!shown.icon||shown.action!==before||
-      shown.tip.right>shown.button.left||shown.tip.left<0||shown.tip.bottom>900)
+   const shown=await waitForSpellName(page);
+   if(shown.name!=='Blast (Fireball)\n10 mana'||!shown.svg||shown.action!==before||
+      shown.tip.right>shown.icon.left||shown.tip.left<0||shown.tip.bottom>900)
     throw new Error(JSON.stringify(shown));
    await page.locator('#spell-name-tooltip').waitFor({state:'hidden',timeout:15000});
   }finally{await page.mouse.up();}
@@ -457,12 +488,10 @@ try {
  });
  await check('Holding unit and building icons reveals their types',async()=>{
   const unitPoint=await controlCenter(page,'#unit-list .unit-item');
+  await observeIconName(page,'#unit-list .unit-item');
   await page.mouse.move(unitPoint.x,unitPoint.y);await page.mouse.down();
   try{
-   await waitForSpellName(page);
-   const shown=await page.evaluate(()=>({name:document.getElementById('spell-name-tooltip').textContent,
-    tip:document.getElementById('spell-name-tooltip').getBoundingClientRect().toJSON(),
-    icon:document.querySelector('#unit-list .unit-item').getBoundingClientRect().toJSON()}));
+   const shown=await waitForSpellName(page);
    if(shown.name!=='Shaman'||shown.tip.left<shown.icon.right||shown.tip.right>page.viewportSize().width)
     throw new Error('Unit type tooltip is misplaced: '+JSON.stringify(shown));
   }finally{await page.mouse.up();}
@@ -475,13 +504,10 @@ try {
   });
   const buildingPoint=await controlCenter(page,'#btn-build_warrior');
   const before=await page.evaluate(()=>state.currentAction);
+  await observeIconName(page,'#btn-build_warrior');
   await page.mouse.move(buildingPoint.x,buildingPoint.y);await page.mouse.down();
   try{
-   await waitForSpellName(page);
-   const shown=await page.evaluate(()=>({name:document.getElementById('spell-name-tooltip').textContent,
-    tip:document.getElementById('spell-name-tooltip').getBoundingClientRect().toJSON(),
-    icon:document.getElementById('btn-build_warrior').getBoundingClientRect().toJSON(),
-    action:state.currentAction}));
+   const shown=await waitForSpellName(page);
    if(shown.name!=='Warrior Training Hut'||shown.tip.right>shown.icon.left||shown.tip.left<0||shown.action!==before)
     throw new Error('Building type tooltip is misplaced or selected too soon: '+JSON.stringify(shown));
   }finally{await page.mouse.up();}
@@ -572,15 +598,13 @@ try {
    if(await phone.evaluate(()=>state.selectedUnits.length)!==1)throw new Error('Touch unit selection failed');
    const blastPoint=await controlCenter(phone,'#btn-blast');
    await watchSpellPress(phone);
+   await observeIconName(phone,'#btn-blast');
    const touch=await mobile.newCDPSession(phone);
    await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:1,x:blastPoint.x,y:blastPoint.y}]});
    try{
-    await waitForSpellName(phone);
-    const shown=await phone.evaluate(()=>({name:document.getElementById('spell-name-tooltip').textContent,
-     tip:document.getElementById('spell-name-tooltip').getBoundingClientRect().toJSON(),
-     button:document.getElementById('btn-blast').getBoundingClientRect().toJSON()}));
+    const shown=await waitForSpellName(phone);
     if(shown.name!=='Blast (Fireball)\n10 mana'||shown.tip.left<0||shown.tip.right>390||
-       shown.tip.right>shown.button.left||shown.tip.top<0||shown.tip.bottom>844)
+       shown.tip.right>shown.icon.left||shown.tip.top<0||shown.tip.bottom>844)
      throw new Error('Touch spell name is clipped or misplaced: '+JSON.stringify(shown));
    }finally{
     await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
@@ -597,13 +621,11 @@ try {
    if(mana>499||mana<480)throw new Error('Touch spell did not consume mana: '+mana);
    const holdTouchName=async(selector,expected,side)=>{
     const target=await controlCenter(phone,selector);
+    await observeIconName(phone,selector);
     const session=await mobile.newCDPSession(phone);
     await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:1,x:target.x,y:target.y}]});
     try{
-     await waitForSpellName(phone);
-     const shown=await phone.evaluate(selector=>({name:document.getElementById('spell-name-tooltip').textContent,
-      tip:document.getElementById('spell-name-tooltip').getBoundingClientRect().toJSON(),
-      icon:document.querySelector(selector).getBoundingClientRect().toJSON()}),selector);
+     const shown=await waitForSpellName(phone);
      if(shown.name!==expected||shown.tip.left<0||shown.tip.right>390||shown.tip.top<0||shown.tip.bottom>844||
         (side==='right'&&shown.tip.left<shown.icon.right)||(side==='left'&&shown.tip.right>shown.icon.left))
       throw new Error('Touch icon tooltip is clipped or misplaced: '+JSON.stringify(shown));
