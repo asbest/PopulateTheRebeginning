@@ -40,7 +40,7 @@ try{
    const main=info.main.characters,shadow=info.shadows.characters;
    const bytes=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);
    gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
-   return {main,shadow,bytes,groups:batch.stats.rigidGroups,parts:batch.stats.rigidParts,instances:batch.stats.instances,uploads:batch.uploads.values,poseReuses:batch.stats.poseReuses,paletteReuses:batch.stats.paletteReuses,error:batch.matrixError()};
+   return {main,shadow,bytes,groups:batch.stats.rigidGroups,lodJointGroups:batch.stats.lodJointGroups,lodParts:batch.stats.meshLodParts,rigListsReused:batch.stats.rigListsReused,rigListsBuilt:batch.stats.rigListsBuilt,parts:batch.stats.rigidParts,instances:batch.stats.instances,uploads:batch.uploads.values,poseReuses:batch.stats.poseReuses,paletteReuses:batch.stats.paletteReuses,error:batch.matrixError()};
   }
   function measure(label){
    capture(false);
@@ -92,8 +92,36 @@ try{
    residency.push({different,poseReuses:to.poseReuses,paletteReuses:to.paletteReuses,uploads:to.uploads,
     calls:[from.main.calls,to.main.calls],shadows:[from.shadow.calls,to.shadow.calls]});
   }
+  const listParity=[],variantParity=[];
+  const delta=(a,b)=>a.bytes.reduce((n,value,i)=>n+(value!==b.bytes[i]),0);
+  function compareList(label){
+   batch.flatRigs=false;const recursive=capture(true);
+   batch.flatRigs=true;const flat=capture(true);
+   listParity.push({label,delta:delta(recursive,flat),main:[recursive.main,flat.main],
+    shadow:[recursive.shadow,flat.shadow],reused:flat.rigListsReused,built:flat.rigListsBuilt});
+  }
+  compareList('animated');
+  const adornment=units[0].head.children.find(n=>n.isMesh).clone();
+  adornment.position.x+=.23;units[0].head.add(adornment);
+  compareList('attached detail');
+  adornment.visible=false;compareList('detail hidden');
+  units[0].head.remove(adornment);compareList('detail removed');
+  for(const distance of [16,22,32]){
+   camera.position.copy(origin).add(new THREE.Vector3(0,2.1,distance));
+   camera.lookAt(origin.clone().add(new THREE.Vector3(0,1.1,0)));
+   camera.updateMatrixWorld(true);
+   batch.lodJoints=false;capture(true);const a=capture(true);
+   batch.lodJoints=true;capture(true);const b=capture(true);
+   let differing=0,large=0,maxDelta=0;
+   for(let i=0;i<a.bytes.length;i+=4){
+    const d=Math.max(Math.abs(a.bytes[i]-b.bytes[i]),Math.abs(a.bytes[i+1]-b.bytes[i+1]),Math.abs(a.bytes[i+2]-b.bytes[i+2]));
+    if(d)differing++;if(d>4)large++;maxDelta=Math.max(maxDelta,d);
+   }
+   variantParity.push({distance,differing,large,maxDelta,pixels:gl.drawingBufferWidth*gl.drawingBufferHeight,
+    main:[a.main,b.main],shadow:[a.shadow,b.shadow],lodParts:[a.lodParts,b.lodParts],lodJointGroups:b.lodJointGroups});
+  }
   batch.restore();
-  return {views,residency,motionUploads,legacyPick,optimizedPick,tier:state.graphicsQuality.tier};
+  return {views,residency,listParity,variantParity,motionUploads,legacyPick,optimizedPick,tier:state.graphicsQuality.tier};
  });
  console.log(JSON.stringify(report));
  assert.equal(report.tier,'high');
@@ -105,6 +133,20 @@ try{
   assert.equal(sample.calls[0],sample.calls[1]);assert.equal(sample.shadows[0],sample.shadows[1]);
  }
  assert.equal(report.optimizedPick,report.legacyPick);
+ for(const sample of report.listParity){
+  assert.equal(sample.delta,0,JSON.stringify(sample));
+  assert.deepEqual(sample.main[0],sample.main[1]);assert.deepEqual(sample.shadow[0],sample.shadow[1]);
+  assert(sample.reused>0);
+ }
+ assert(report.listParity.find(v=>v.label==='attached detail').built>0);
+ assert(report.listParity.find(v=>v.label==='detail removed').built>0);
+ assert(report.variantParity.some(v=>v.lodJointGroups>0&&v.main[1].calls<v.main[0].calls),JSON.stringify(report.variantParity));
+ for(const sample of report.variantParity){
+  assert.equal(sample.main[0].triangles,sample.main[1].triangles,JSON.stringify(sample));
+  assert.deepEqual(sample.shadow[0],sample.shadow[1]);
+  assert.equal(sample.lodParts[0],sample.lodParts[1]);
+  assert(sample.differing<=sample.pixels*.00015&&sample.large<=sample.pixels*.00005,JSON.stringify(sample));
+ }
  assert(report.views.every(v=>v.b.groups>0));
  assert(report.motionUploads[1]<report.motionUploads[0],JSON.stringify(report));
  assert(report.views.some(v=>v.b.main.calls<v.a.main.calls));

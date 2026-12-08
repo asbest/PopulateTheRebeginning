@@ -1,7 +1,7 @@
 // A render-only representation of rigid meshes attached to one animated joint.
 // Never add a proxy to the authored rig: picking, animation, and gameplay keep
 // accessing exactly the same original objects.
-export function createCharacterJoints(T,suppressedDetail){
+export function createCharacterJoints(T,suppressedDetail,firstPersonPart){
     const geometryCache=new Map(),groupsByJoint=new WeakMap(),normalMatrix=new T.Matrix3(),v=new T.Vector3();
     const attributeNames=['position','normal','uv'];
     const safeGeometry=g=>{
@@ -15,26 +15,31 @@ export function createCharacterJoints(T,suppressedDetail){
     function attributeStamp(g){
         return [...attributeNames.map(name=>g.attributes[name]),g.index].map(a=>[a,a?.version]);
     }
-    function merge(members){
-        const key=members.map(n=>n.geometry.uuid+'/'+n.matrix.elements.join(',')).join('|');
+    function merge(members,geometries,baseGeometry=null){
+        const key=members.map((n,i)=>geometries[i].uuid+'/'+n.matrix.elements.join(',')).join('|');
         if(geometryCache.has(key))return geometryCache.get(key);
         const arrays=[[],[],[]],indices=[];
         let base=0;
-        for(const n of members){
-            const g=n.geometry,{position,normal,uv}=g.attributes;
-            normalMatrix.getNormalMatrix(n.matrix);
-            for(let i=0;i<position.count;i++){
-                v.fromBufferAttribute(position,i).applyMatrix4(n.matrix);arrays[0].push(v.x,v.y,v.z);
-                v.fromBufferAttribute(normal,i).applyMatrix3(normalMatrix).normalize();arrays[1].push(v.x,v.y,v.z);
-                arrays[2].push(uv.getX(i),uv.getY(i));
+        for(let member=0;member<members.length;member++){
+            const n=members[member],g=geometries[member],{position,normal,uv}=g.attributes;
+            if(!baseGeometry){
+                normalMatrix.getNormalMatrix(n.matrix);
+                for(let i=0;i<position.count;i++){
+                    v.fromBufferAttribute(position,i).applyMatrix4(n.matrix);arrays[0].push(v.x,v.y,v.z);
+                    v.fromBufferAttribute(normal,i).applyMatrix3(normalMatrix).normalize();arrays[1].push(v.x,v.y,v.z);
+                    arrays[2].push(uv.getX(i),uv.getY(i));
+                }
             }
             if(g.index){for(let i=0;i<g.index.count;i++)indices.push(base+g.index.getX(i));}
             else for(let i=0;i<position.count;i++)indices.push(base+i);
             base+=position.count;
         }
         const g=new T.BufferGeometry();
-        attributeNames.forEach((name,i)=>g.setAttribute(name,new T.Float32BufferAttribute(arrays[i],i===2?2:3)));
-        g.setIndex(indices);g.computeBoundingSphere();geometryCache.set(key,g);
+        attributeNames.forEach((name,i)=>g.setAttribute(name,baseGeometry?baseGeometry.attributes[name]:
+            new T.Float32BufferAttribute(arrays[i],i===2?2:3)));
+        g.setIndex(indices);
+        if(baseGeometry)g.boundingSphere=baseGeometry.boundingSphere;else g.computeBoundingSphere();
+        geometryCache.set(key,g);
         return g;
     }
     function register(unit){
@@ -56,11 +61,26 @@ export function createCharacterJoints(T,suppressedDetail){
                 // Two copies of the same mesh (e.g. two eyes) already batch as
                 // one call. Leave those alone unless this also joins other geometry.
                 if(members.length<2||new Set(members.map(n=>n.geometry)).size<2)continue;
-                const geometry=merge(members);
+                const originals=members.map(n=>n.geometry),geometry=merge(members,originals);
+                // Compile bounded variants once per authored geometry signature,
+                // never while rendering. Their indices are EXACTLY the chosen
+                // source LOD indices; a merged draw doesn't choose a new LOD.
+                const lods=members.map(n=>firstPersonPart(n)),bits=[];
+                for(let i=0;i<lods.length;i++)if(lods[i]&&attributeNames.every(name=>
+                    lods[i].geometry.attributes[name]===originals[i].attributes[name]))bits.push(i);
+                const variants=new Map([[0,geometry]]);
+                if(bits.length<=3&&members.length<=15)for(let mask=1;mask<(1<<bits.length);mask++){
+                    let selector=0;
+                    const geometries=originals.slice();
+                    for(let i=0;i<bits.length;i++)if(mask&(1<<i)){
+                        const member=bits[i];selector|=1<<member;geometries[member]=lods[member].geometry;
+                    }
+                    variants.set(selector,merge(members,geometries,geometry));
+                }
                 const first=members[0],proxy={geometry,matrixWorld:joint.matrixWorld,
                     receiveShadow:first.receiveShadow,castShadow:first.castShadow,renderOrder:first.renderOrder,
                     material:first.material,members};
-                result.push({members,proxy,detail,sources:members.map(n=>({geometry:n.geometry,matrix:n.matrix.clone(),stamp:attributeStamp(n.geometry)}))});
+                result.push({members,proxy,detail,variants,lods,sources:members.map(n=>({geometry:n.geometry,matrix:n.matrix.clone(),stamp:attributeStamp(n.geometry)}))});
             }
             if(result.length)groupsByJoint.set(joint,result);
         });
