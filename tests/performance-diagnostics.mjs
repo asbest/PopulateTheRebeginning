@@ -5,12 +5,18 @@ const arg=process.argv.find(a=>a.startsWith('--playwright='))?.slice(13);
 const {chromium}=arg?await import(pathToFileURL(arg).href):createRequire(import.meta.url)('playwright');
 const browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'chrome'}:{})});
 try{
- const context=await browser.newContext({permissions:['clipboard-read','clipboard-write']}),page=await context.newPage(),errors=[];
+ const context=await browser.newContext({viewport:{width:720,height:540},permissions:['clipboard-read','clipboard-write']}),page=await context.newPage(),errors=[];
  await useGraphicsTier(page,'high');
  page.on('pageerror',e=>errors.push(String(e)));
  await page.goto((process.env.GAME_URL||'http://127.0.0.1:8765')+'/PopulateTheRebeginning.html?test=1');
  await page.waitForFunction(()=>window.gameTestAPI&&state.assetsReady,null,{timeout:90000});
- await page.evaluate(()=>{closeHelp();closeStoryOverlay();state.isPaused=false;togglePause();});
+ await page.evaluate(()=>{
+  closeHelp();closeStoryOverlay();state.isPaused=false;togglePause();
+  // Keep the UI responsive on software GPUs; the recording still exercises
+  // the real scene draw and the production diagnostics when unpaused.
+  const renderer=state.renderer,render=renderer.render;
+  renderer.render=function(scene,...args){if(scene!==state.scene||!state.isPaused)return render.call(this,scene,...args);};
+ });
  if(await page.locator('#btn-test-sound').count())throw Error('Retired sound test remains');
  await clickVisibleControl(page,'#btn-performance-diagnostics');
  await clickVisibleControl(page,'#btn-diagnostics-start');
@@ -22,8 +28,12 @@ try{
   if(!draws?.main.terrain.calls||!draws.main.bakedShadows.calls||!draws.main.characters.calls||
    !draws.shadowCpu||draws.sampleFrame!==report.frames||calls!==report.graphics.drawCalls)
    throw Error('Landscape draw attribution failed '+JSON.stringify({draws,calls,graphics:report.graphics}));
+  const timing=report.callbackTiming;
+  if(!Number.isInteger(timing?.ordinaryFrames)||(report.frames>1&&(!timing.tail||!timing.gap))||
+     !report.stutters.slowest.every(f=>typeof f.detailedDrawSample==='boolean'))
+   throw Error('Missing callback/draw-sample accounting '+JSON.stringify({frames:report.frames,timing}));
   if(!state.isPaused||gameTestAPI.GpuTimer.enabled||!report.frames||!report.fps||!report.cpu.physics||!report.cpu.ai||!report.cpu.units||report.durationSeconds<15)throw Error(JSON.stringify(report));
-  for(const name of ['frameSetup','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'])
+  for(const name of ['frameSetup','setupAmbience','setupQuality','setupWorldInput','setupManaHud','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'])
    if(!report.cpu[name]||!Number.isFinite(report.cpu[name].medianMs))throw Error('Missing batching phase '+name);
   if(!report.scene.lodVisibility||!report.scene.characterBatching||!report.scene.sceneryBatching.reason||!Number.isFinite(report.scene.sceneryBatching.potentialSavings))throw Error('Missing visibility/batching decision');
   if(report.scene.staticShadows?.mode!=='baked'||!report.scene.staticShadows.tiles||!report.scene.staticShadows.decals)
@@ -57,12 +67,14 @@ try{
   try{
    performance.now=()=>now;diagnostics.start();
    now+=120;diagnostics.event('terrainCollider',8);diagnostics.event('terrainCollider',4);
-   diagnostics.event('physicsSteps',0,4);diagnostics.sample();
-   now+=55;diagnostics.event('fireballImpact',0,3);diagnostics.sample();
+   diagnostics.event('physicsSteps',0,4);diagnostics.sample(now-12);
+   now+=30;diagnostics.endCallback();
+   now+=25;diagnostics.event('fireballImpact',0,3);diagnostics.sample(now-10);
    now+=12;diagnostics.sample();diagnostics.finish('Stutter fixture');
    const {stutters}=diagnostics.report;
    if(stutters.over50Ms!==2||stutters.over100Ms!==1||stutters.p99Ms!==120||stutters.slowest[0].intervalMs!==120||
       stutters.slowest[0].events.find(e=>e.name==='terrainCollider')?.ms!==12||
+      stutters.slowest[1].previousCallback?.tailMs!==30||stutters.slowest[1].previousCallback?.gapMs!==15||
       stutters.slowest[1].events.find(e=>e.name==='fireballImpact')?.count!==3||stutters.slowest[2].events.length)
     throw Error('Stutter event attribution failed '+JSON.stringify(stutters));
   }finally{performance.now=clock;}

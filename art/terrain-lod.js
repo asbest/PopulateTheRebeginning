@@ -148,13 +148,14 @@ export function coveredWaterIndices(T,land,landIndex,waterIndex,res,shore){
 
 export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()){
     const entries=new Set(),point=new T.Vector3(),world=new T.Matrix4(),projection=new T.Matrix4(),clip=new T.Matrix4(),frustum=new T.Frustum();
+    const firstPersonQueue=new Map(), firstPersonCandidates=[];
     const hiddenWater={attribute:new T.Uint16BufferAttribute([],1),step:4,owned:false,simplified:0,shoreTiles:0,errorTiles:0};
     let previousCamera,previousHeight,previousFocusX,previousFocusZ,previousFPV,previousEnabled,previousLayers,previousOverview;
     let pendingFirstPerson=0,pendingStrategyWater=0,coveredSequence=0,previousWaterTier,previousStrategyWater,previousCoveredWater,preparedWaterThisFrame=false;
     const reasons={disabled:0,offscreen:0,firstPerson:0,focus:0,preparing:0,pixelError:0,shorelineOrDetail:0,active:0};
     const stats={full:0,medium:0,far:0,savedTriangles:0,prepared:0,errors:0,lastError:null,
         reusedFrames:0,updatedEntries:0,reusedEntries:0,pendingFirstPerson:0,cameraMode:null,zoom:1,viewScale:0,
-        viewportHeight:0,pixelErrorLimit:.8,overviewEnabled:true,occludedWaterTriangles:0,reasons,tiles:{coarse:0,protectedShore:0,errorLimited:0},visible:{full:0,medium:0,far:0,savedTriangles:0,occludedWaterTriangles:0}};
+        queuedFirstPerson:0,cancelledFirstPerson:0,retargetedFirstPerson:0,viewportHeight:0,pixelErrorLimit:.8,overviewEnabled:true,occludedWaterTriangles:0,reasons,tiles:{coarse:0,protectedShore:0,errorLimited:0},visible:{full:0,medium:0,far:0,savedTriangles:0,occludedWaterTriangles:0}};
     state.terrainLodStats=stats;
     const api={enabled:true,overviewEnabled:true,strategyWaterOcclusion:true,coveredWaterOcclusion:true,stats,register,update};
     function release(result){
@@ -176,6 +177,7 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
                 for(const level of e.levels.values())release(level);
                 for(const level of e.compactWater?.values()||[])release(level);
                 clearCoveredWater(e);
+                cancelFirstPerson(e);
                 geometry.attributes={};geometry.index=null;geometry.dispose();entries.delete(e);proxy.parent?.remove(proxy);
                 previousCamera=null;
             });
@@ -239,12 +241,13 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
         stats.occludedWaterTriangles=0;
         stats.visible.full=stats.visible.medium=stats.visible.far=stats.visible.savedTriangles=stats.visible.occludedWaterTriangles=0;
         preparedWaterThisFrame=false;
+        firstPersonCandidates.length=0;
         if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);frustum.setFromProjectionMatrix(clip);}
         const main=view?.frustum||frustum;
         stats.cameraMode=state.isFPV?'first-person':camera.isOrthographicCamera?'orthographic':'perspective';
         stats.zoom=camera.zoom;stats.viewScale=state.viewScale;stats.viewportHeight=height;
         for(const e of entries){
-            if(!e.active){e.dirty=false;continue;}
+            if(!e.active){e.requestedKey=null;e.dirty=false;continue;}
             // The land entry is selected first. A newly prepared land LOD can
             // change what covers the water even if the camera has not moved.
             const landIndex=e.landProxy?.geometry.index;
@@ -260,6 +263,65 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
             const result=e.selected;
             if(result){stats.tiles.coarse+=result.simplified;stats.tiles.protectedShore+=result.shoreTiles;stats.tiles.errorLimited+=result.errorTiles;}
         }
+        // Reconcile obsolete slots before admitting any new work. These are
+        // render-only jobs: keep full detail until a valid index is ready.
+        for(const [e,job] of firstPersonQueue){
+            if(!state.isFPV||!camera.isPerspectiveCamera||!e.requestedKey||job.request.gen!==e.generation)cancelFirstPerson(e);
+        }
+        firstPersonCandidates.sort((a,b)=>a.request.priority-b.request.priority);
+        for(const {e,request} of firstPersonCandidates){
+            if(pendingFirstPerson>=FIRST_PERSON_PREPARATION_LIMIT){e.waitingForSlot=true;continue;}
+            enqueueFirstPerson(e,request);
+        }
+    }
+    function cancelFirstPerson(e){
+        const job=firstPersonQueue.get(e);
+        if(!job||!budget.cancel)return;
+        firstPersonQueue.delete(e);stats.queuedFirstPerson=firstPersonQueue.size;
+        stats.pendingFirstPerson=--pendingFirstPerson;stats.cancelledFirstPerson++;
+        job.released=true;
+        budget.cancel(job.id);
+    }
+    function enqueueFirstPerson(e,request){
+        const job={request,id:'terrain-lod/'+e.proxy.uuid+'/fpv/'+request.gen};
+        firstPersonQueue.set(e,job);stats.queuedFirstPerson=firstPersonQueue.size;
+        stats.pendingFirstPerson=++pendingFirstPerson;
+        budget.enqueue(job.id,async()=>{
+            if(job.released)return;
+            firstPersonQueue.delete(e);stats.queuedFirstPerson=firstPersonQueue.size;
+            const r=job.request;
+            if(!entries.has(e)||!e.active||r.gen!==e.generation||e.requestedKey!==r.key||e.levels.has(r.key))return;
+            e.pending.add(r.key);
+            try{await prepareLevel(e,r,true);}
+            finally{e.pending.delete(r.key);}
+        },()=>job.request.priority,true).catch(error=>failPreparation(error))
+            .finally(()=>{if(!job.released){stats.pendingFirstPerson=--pendingFirstPerson;e.dirty=true;}});
+    }
+    function failPreparation(error){
+        stats.errors++;stats.lastError=String(error);console.warn('Terrain LOD kept full detail',error);
+    }
+    async function prepareLevel(e,{g,gen,key,step,limit,overview},firstPerson){
+        if(!entries.has(e)||gen!==e.generation)return;
+        const result=terrainIndices(T,g,e.res,step,e.water,shore,limit,overview,e.dryInterior);
+        result.step=step;result.overview=overview;
+        if(result.attribute.count>=g.index.count){result.attribute=g.index;result.owned=false;result.simplified=0;}
+        const prepared=new T.BufferGeometry();
+        for(const name in g.attributes)prepared.setAttribute(name,g.attributes[name]);
+        prepared.setIndex(result.attribute);prepared.boundingSphere=g.boundingSphere;
+        const mesh=new T.Mesh(prepared,e.source.material);mesh.receiveShadow=e.source.receiveShadow;
+        const detach=()=>{prepared.attributes={};prepared.index=null;prepared.dispose();};
+        g.addEventListener('dispose',detach);
+        try{
+            if(result.owned!==false)await warm(mesh,false,firstPerson?-.25:0);
+            if(entries.has(e)&&gen===e.generation){
+                e.levels.set(key,result);e.dirty=true;stats.prepared++;
+                while(e.levels.size>3){
+                    const oldest=[...e.levels.keys()].find(k=>e.levels.get(k)!==e.selected&&k!==key);
+                    release(e.levels.get(oldest));e.levels.delete(oldest);
+                }
+            }else release(result);
+        }catch(error){release(result);throw error;}
+        finally{g.removeEventListener('dispose',detach);detach();}
     }
     function prepareStrategyWater(e,waterLevel){
         const generation=e.generation,g=e.source.geometry,land=e.landPosition,landVersion=land.version;
@@ -402,39 +464,26 @@ export function createTerrainLod(T,state,budget,shore,warm=()=>Promise.resolve()
                 const firstPerson=state.isFPV&&camera.isPerspectiveCamera;
                 e.requestedKey=key;
                 const needsPreparation=!e.levels.has(key)&&!e.pending.has(key)&&e.pending.size<2;
-                e.waitingForSlot=needsPreparation&&firstPerson&&pendingFirstPerson>=FIRST_PERSON_PREPARATION_LIMIT;
-                if(needsPreparation&&!e.waitingForSlot){
-                    const gen=e.generation;e.pending.add(key);
-                    if(firstPerson)stats.pendingFirstPerson=++pendingFirstPerson;
-                    budget.enqueue('terrain-lod/'+e.proxy.uuid+'/'+gen+'/'+key,async()=>{
-                        if(entries.has(e)&&gen===e.generation&&(!firstPerson||e.requestedKey===key)){
-                            const result=terrainIndices(T,g,e.res,step,e.water,shore,limit,overview,e.dryInterior);
-                            result.step=step;result.overview=overview;
-                            if(result.attribute.count>=g.index.count){result.attribute=g.index;result.owned=false;result.simplified=0;}
-                            const prepared=new T.BufferGeometry();
-                            for(const name in g.attributes)prepared.setAttribute(name,g.attributes[name]);
-                            prepared.setIndex(result.attribute);prepared.boundingSphere=g.boundingSphere;
-                            const mesh=new T.Mesh(prepared,e.source.material);mesh.receiveShadow=e.source.receiveShadow;
-                            const detach=()=>{prepared.attributes={};prepared.index=null;prepared.dispose();};
-                            g.addEventListener('dispose',detach);
-                            try{if(result.owned!==false)await warm(mesh);
-                                if(entries.has(e)&&gen===e.generation){
-                                    e.levels.set(key,result);e.dirty=true;stats.prepared++;
-                                    // Bound memory while retaining the active variant.
-                                    while(e.levels.size>3){
-                                        const oldest=[...e.levels.keys()].find(k=>e.levels.get(k)!==e.selected&&k!==key);
-                                        release(e.levels.get(oldest));e.levels.delete(oldest);
-                                    }
-                                }else release(result);
-                            }catch(error){release(result);throw error;}
-                            finally{g.removeEventListener('dispose',detach);detach();}
-                        }
-                        e.pending.delete(key);e.dirty=true;
-                    },0,true).catch(error=>{e.pending.delete(key);stats.errors++;stats.lastError=String(error);console.warn('Terrain LOD kept full detail',error);})
-                        .finally(()=>{if(firstPerson)stats.pendingFirstPerson=--pendingFirstPerson;});
-                }
                 for(const result of e.levels.values())if((result.simplified||result.occludedTriangles)&&(result.occludedTriangles||result.overview===overview)&&result.step<=step&&result.error<=worldError&&
                     (!selected||result.attribute.count<selected.attribute.count))selected=result;
+                const gen=e.generation,job=firstPersonQueue.get(e);
+                if(firstPerson&&needsPreparation){
+                    // Prefer visible land with no already-valid fallback, then
+                    // screen footprint. All priorities remain in the regular
+                    // terrain tier, ahead of optional positive-priority work.
+                    const priority=-.12+(selected?.attribute.count<g.index.count ? .08 : 0)+(e.water ? .04 : 0)-.02*Math.min(1,pixels/700);
+                    const request={g,gen,key,step,limit,overview,priority};
+                    if(job&&job.request.gen===gen){
+                        if(job.request.key!==key)stats.retargetedFirstPerson++;
+                        job.request=request;
+                    }else firstPersonCandidates.push({e,request});
+                }else if(firstPerson&&job&&job.request.key!==key){
+                    cancelFirstPerson(e);
+                }else if(needsPreparation&&!firstPerson){
+                    e.pending.add(key);
+                    budget.enqueue('terrain-lod/'+e.proxy.uuid+'/'+gen+'/'+key,()=>prepareLevel(e,{g,gen,key,step,limit,overview},false),0,true)
+                        .catch(failPreparation).finally(()=>{e.pending.delete(key);e.dirty=true;});
+                }
                 const prepared=e.levels.get(key);
                 e.reason=selected?'active':!prepared?'preparing':prepared.errorTiles?'pixelError':'shorelineOrDetail';
             }

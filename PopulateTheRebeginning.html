@@ -6188,7 +6188,7 @@ const SceneryBatches=createSceneryBatches(THREE,state,SceneIndex);
 const BuildingBatches=createBuildingBatches(THREE,state,Art.resources,SceneIndex,SceneryBatches,
     mesh=>SettlementPreparation.prepareRoot(mesh,false,false,false,true,-.5),StaticTransforms);
 const ShadowCache=createShadowCache(THREE);
-const TerrainLod=createTerrainLod(THREE,state,Art.resources,VISUAL_WATER_LEVEL,(mesh,requireReady)=>SettlementPreparation.prepareRoot(mesh,false,false,false,true,0,null,requireReady));
+const TerrainLod=createTerrainLod(THREE,state,Art.resources,VISUAL_WATER_LEVEL,(mesh,requireReady,priority=0)=>SettlementPreparation.prepareRoot(mesh,false,false,false,true,priority,null,requireReady));
 window.TerrainLod=TerrainLod;
 const OverviewDetails=createOverviewDetails(THREE,state,()=>groundCoverGrassGeo);
 const FlowerOverview=createFlowerOverview(THREE,state,()=>FlowerPalette,()=>AssetCache.mats.flowerPetalBase,
@@ -13397,6 +13397,9 @@ function animate() {
     requestAnimationFrame(animate);
     const frameTime=performance.now(),dt=Math.min(state.lastFrameTime===undefined?1/60:(frameTime-state.lastFrameTime)/1000,.1);
     state.lastFrameTime=frameTime;
+    const recordSetup=PerformanceDiagnostics.running;
+    let setupMark=frameTime;
+    let setupNow;
     SoundManager.syncSustains(!!state.isPaused);
     updateLightningSky(state.isPaused?0:dt);
     state.controlTutorial?.update();
@@ -13462,6 +13465,7 @@ function animate() {
         }
     }
 
+    if(recordSetup){setupNow=performance.now();BattleProfiler.set('setupAmbience',setupNow-setupMark);setupMark=setupNow;}
     if(state.isPaused||document.hidden||chunksLoadingPending || frameTime-(state.lastTerrainBuildAt||0)<1500) {
         _qualityFrames=0;_qualityWindowStart=frameTime;
     } else _qualityFrames++;
@@ -13489,6 +13493,7 @@ function animate() {
         }
     }
 
+    if(recordSetup){setupNow=performance.now();BattleProfiler.set('setupQuality',setupNow-setupMark);setupMark=setupNow;}
     if(!state.isPaused) {
     updateTreeRegrowth(dt);
     if (state.clock && Math.floor(state.clock.elapsedTime * 60) % 2 === 0) {
@@ -13520,6 +13525,7 @@ function animate() {
          state.selectedUnits.forEach(u => u.manualMove(moveDir, dt));
     }
 
+    if(recordSetup){setupNow=performance.now();BattleProfiler.set('setupWorldInput',setupNow-setupMark);setupMark=setupNow;}
     const playerBraves = state.units.filter(u => u.faction === 0 && u.type === 'wild').length;
     const playerHouses = state.buildings.filter(b => b.faction === 0 && b.type === 'hut' && !b.underConstruction).length;
     let manaRate = CONFIG.CAMPAGIN.MANA_RATE_DEFAULT + (playerBraves * CONFIG.CAMPAGIN.MANA_RATE_PER_BRAVE) + (playerHouses * CONFIG.CAMPAGIN.MANA_RATE_PER_HOUSE);
@@ -13538,6 +13544,7 @@ function animate() {
 
     const physicsStart=performance.now();
     BattleProfiler.add('frameSetup',physicsStart-frameTime);
+    if(recordSetup)BattleProfiler.set('setupManaHud',physicsStart-setupMark);
     if (state.physicsWorld && typeof state.physicsWorld.step === 'function' && state.network.role !== 'client') {
         try {
             ensureWalkingTerrainForUnits();
@@ -13787,7 +13794,7 @@ function animate() {
     if(PerformanceDiagnostics.running)PerformanceDiagnostics.render(state.renderer,state.scene,state.camera);
     else state.renderer.render(state.scene,state.camera);
     GpuTimer.end();
-    BattleProfiler.add('render',performance.now()-renderStart);BattleProfiler.end();PerformanceDiagnostics.sample();
+    BattleProfiler.add('render',performance.now()-renderStart);BattleProfiler.end();PerformanceDiagnostics.sample(frameTime);
     Art.resources.frame(performance.now()-frameTime,!!state.isPaused,!state.assetsReady,
         !!(Art.resources.stats.queued&&(state.projectiles.length||state.units.some(u=>u.state==='combat'))));
     SettlementPreparation.tick(performance.now());
@@ -13802,6 +13809,7 @@ function animate() {
             },1).catch(error=>console.warn('Nearby texture preparation deferred',error));
         }else Art.streamTextures(state.scene,state.cameraLookAt,Math.max(12,state.viewScale*1.5));
     }
+    if(PerformanceDiagnostics.running)PerformanceDiagnostics.endCallback();
 }
 
 

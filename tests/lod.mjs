@@ -247,6 +247,52 @@ movingLod.update(movingCamera,renderer);
 assert(queue.length>0&&queue.length<=12);
 console.log('PASS first-person terrain queues are bounded, skip work left behind and resume preparation in view');
 
+// Exercise the real resource budget, including synchronous cancellation of
+// pending jobs, through a 180-degree turn and a projection change.
+{
+ const {createResourceBudget}=await import('../art/resource-budget.js');
+ const ticks=[],starts=[];
+ const budget=createResourceBudget({schedule:fn=>ticks.push(fn),now:()=>0});
+ budget.observe((key)=>starts.push(key));
+ const scene=new T.Scene(),camera=new T.PerspectiveCamera(60,1,.1,450);
+ const lod=createTerrainLod(T,{isFPV:true,viewScale:3,graphicsQuality:{tier:'high'}},budget,0);
+ function add(x,z){
+    const c=new T.Group();c.position.set(x,0,z);
+    c.add(new T.Mesh(land.clone(),new T.MeshBasicMaterial()),new T.Mesh(liquid.clone(),waterMaterial));
+    scene.add(c);lod.register(c,80);return c.children[2];
+ }
+ // Insert small distant tiles first. A large visible tile should nevertheless
+ // start first, ahead of water and independent of registration order.
+ for(const sign of [-1,1])for(let row=0;row<4;row++)for(let col=-1;col<=1;col++)
+    add(col*40,sign*(240+row*40));
+ const closeFront=add(0,-95),closeBack=add(0,95);
+ scene.updateMatrixWorld(true);
+ const render={domElement:{height:600}};
+ function update(){camera.updateMatrixWorld(true);lod.update(camera,render);}
+ update();
+ assert.equal(lod.stats.queuedFirstPerson,12);
+ render.domElement.height=2400;update();
+ assert(lod.stats.retargetedFirstPerson>0,'projection change must retarget queued work, not create duplicate jobs');
+ assert.equal(budget.stats.queued,12);
+ camera.rotation.y=Math.PI;update();
+ assert.equal(lod.stats.cancelledFirstPerson,12);
+ assert.equal(lod.stats.queuedFirstPerson,12,'turn must reclaim slots and admit the new view in the same update');
+ assert.equal(budget.stats.queued,12);
+ assert.equal(ticks.length,1);
+ ticks.shift()();
+ for(let i=0;i<8;i++)await Promise.resolve();
+ assert(starts[0].includes(closeBack.uuid));
+ assert(!starts[0].includes(closeFront.uuid));
+ assert.equal(lod.stats.prepared,1);
+ assert.equal(lod.stats.pendingFirstPerson,11);
+ // A terrain edit must not let queued work use the old geometry generation.
+ closeBack.parent.children[0].geometry.attributes.position.needsUpdate=true;
+ update();assert(lod.stats.pendingFirstPerson<=12);
+ camera.rotation.y=Math.PI/2;update();
+ assert(lod.stats.pendingFirstPerson<=12);
+ console.log('PASS visible-first terrain admission, same-slot retargeting and same-update camera-turn recovery');
+}
+
 // A real rendered coarse land fan covers all dry interior water, but a
 // low vertex on that very fan makes overlapping water triangles unsafe.
 {
