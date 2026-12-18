@@ -39,7 +39,7 @@ try{
    const report=measureLandscapeDraws(renderer,scene,cam);
    const pixels=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);
    gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
-   return {main:report.main,shadow:report.shadows,pixels,view:{...RenderView.stats},
+   return {main:report.main,shadow:report.shadows,pixels,view:{...RenderView.stats},skippedTrees:state.lodVisibilityStats.skippedTreeRoots,
     modelLod:{...state.modelLodStats},terrainReasons:{...state.terrainLodStats.reasons}};
   }
   function compare(label,camera){
@@ -83,6 +83,7 @@ try{
  assert(report.views.some(v=>v.b.view.grassHits>0));
  assert(report.views.some(v=>v.b.view.lodCandidatesSkipped>0));
  assert(report.views.some(v=>v.b.view.terrainProjectionSkips>0));
+ assert(report.views.some(v=>v.b.skippedTrees>0&&v.a.skippedTrees===0));
  for(const v of report.views){
   assert.equal(v.b.view.frusta,1);
   assert.equal(v.different,0,JSON.stringify(v));

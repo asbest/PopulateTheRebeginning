@@ -48,20 +48,28 @@ export function adaptGraphicsBudget(fps,scale,workload=null){
         const {quality,calls,triangles,overview}=workload;
         const geometryHeavy=calls>=500||triangles>=1000000;
         const limit=graphicsSettings.tier==='ultra'?1.5:2;
+        const comparable=probe=>probe.overview===overview&&
+            Math.abs(calls-probe.calls)<=Math.max(25,probe.calls*.15)&&
+            Math.abs(triangles-probe.triangles)<=Math.max(12000,probe.triangles*.15);
         if(quality.resolutionProbe){
             const probe=quality.resolutionProbe;
             quality.resolutionProbe=null;
-            const comparable=Math.abs(calls-probe.calls)<=Math.max(25,probe.calls*.15)&&
-                Math.abs(triangles-probe.triangles)<=Math.max(12000,probe.triangles*.15);
-            if(!comparable||fps<probe.fps*1.07){
+            const sameScene=comparable(probe);
+            if(!sameScene||fps<probe.fps*1.07){
                 quality.resolutionCooldown=4;
-                quality.adaptationReason=comparable?'resolution-probe-no-gain':'resolution-probe-scene-changed';
+                quality.adaptationReason=sameScene?'resolution-probe-no-gain':'resolution-probe-scene-changed';
+                // Resizing reallocates the drawing buffer. Avoid repeatedly
+                // shrinking and restoring it when the workload stays similar.
+                if(sameScene)quality.unhelpfulProbe={...probe,remaining:30};
                 return probe.scale;
             }
+            quality.unhelpfulProbe=null;
             quality.adaptationReason='resolution-probe-improved';
             return scale;
         }
         quality.resolutionCooldown=Math.max(0,(quality.resolutionCooldown||0)-1);
+        const previous=quality.unhelpfulProbe;
+        if(previous&&(--previous.remaining<=0||fps>45))quality.unhelpfulProbe=null;
         quality.vegetationPixelLimit=quality.vegetationPixelLimit??limit;
         if(fps<32&&geometryHeavy&&overview&&quality.vegetationPixelLimit<limit+.8){
             quality.vegetationPixelLimit=Math.min(limit+.8,quality.vegetationPixelLimit+.4);
@@ -71,7 +79,11 @@ export function adaptGraphicsBudget(fps,scale,workload=null){
         if(fps<32){
             const trial=Math.max(profile.minScale,scale-.1);
             if(trial<scale&&!quality.resolutionCooldown){
-                quality.resolutionProbe={fps,calls,triangles,scale};
+                if(quality.unhelpfulProbe&&previous.scale===scale&&comparable(previous)&&Math.abs(previous.fps-fps)<5){
+                    quality.adaptationReason='reusing-resolution-result';
+                    return scale;
+                }
+                quality.resolutionProbe={fps,calls,triangles,scale,overview};
                 quality.adaptationReason='testing-resolution';
                 return trial;
             }

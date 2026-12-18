@@ -10,7 +10,7 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
     let terrainRecording,landscapeFrame,landscapeSample,finalLandscapeSample;
     const shadowTimes=[];
     let shadowDrawFrames=0,peakShadowCalls=0;
-    const names=['frame','physics','simulation','ai','units','buildings','batching','render','renderRest','other','frameSetup','setupAmbience','setupQuality','setupWorldInput','setupManaHud','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'];
+    const names=['frame','physics','simulation','ai','units','buildings','batching','render','renderRest','worldMatrices','sceneProjection','mainSubmission','other','frameSetup','setupAmbience','setupQuality','setupWorldInput','setupManaHud','worldStreaming','staticShadows','modelLod','buildingBatches','terrainLod','overviewDetails','characterBatches','sceneryBatches','shadowCache'];
     function controls(){
         if(panel)return;
         panel=document.createElement('div');panel.id='performance-diagnostics';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Performance diagnostics');
@@ -77,9 +77,11 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
                 characterBatching:state.characterBatchStats?{...state.characterBatchStats}:null,
                 modelLod:state.modelLodStats?{...state.modelLodStats}:null,
                 renderView:state.renderViewStats?{...state.renderViewStats}:null,
+                staticTransforms:state.staticTransformStats?{...state.staticTransformStats}:null,
                 lodVisibility:state.lodVisibilityStats?{...state.lodVisibilityStats}:null},
             environment:{userAgent:navigator.userAgent,cores:navigator.hardwareConcurrency||null,memoryGB:navigator.deviceMemory||null,webgl2:!!renderer.capabilities.isWebGL2,adapter},
             notes:['CPU render includes batching and renderRest (renderer traversal, submission and driver work); neither measures GPU execution time.','AI, units and buildings are parts of simulation; batching is part of rendering. Do not add overlapping timings.','staticShadows, modelLod, buildingBatches, terrainLod, overviewDetails, characterBatches, sceneryBatches and shadowCache subdivide batching; do not add them to batching or render.','Normal gameplay only; paused/hidden frames end the recording. No automatic bottleneck diagnosis is inferred from FPS alone.',
+                'Within renderRest, worldMatrices covers renderer setup and scene/camera transforms, sceneProjection includes culling and sorting, and mainSubmission covers the CPU work after shadows through render completion.',
                 'frameSetup and worldStreaming are parts of other. Landscape draw categories describe the last detailed sample. Detailed sampling is limited to once per second and the end of a complete recording. Shadow CPU timing includes shadowCache. Shadow timing, draw-frame count and peak calls cover the recording.',
                 'The setup phases subdivide frameSetup. Ordinary CPU excludes detailed draw-count samples. Tail is measured from the sampling point to callback end; gap is from that end to the next callback start, not GPU time.',
                 'Slow frames show work recorded between samples. Event timings may overlap CPU phases and indicate coincidence, not causation. Shader program counts do not measure compilation time.',
@@ -147,7 +149,7 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
         finalLandscapeSample=now-started>=15000;
         const detailed=finalLandscapeSample||now-landscapeSample>=1000||!landscapeFrame;
         const programs=renderer.info.programs?.length||0;
-        const result=measureLandscapeDraws(renderer,scene,camera,undefined,detailed);
+        const result=measureLandscapeDraws(renderer,scene,camera,undefined,detailed,profiler);
         event('newShaderPrograms',0,Math.max(0,(renderer.info.programs?.length||0)-programs));
         if(detailed){landscapeSample=now;landscapeFrame={...result,sampleFrame:intervals.length+1};}
         shadowTimes.push(result.shadowCpuMs);

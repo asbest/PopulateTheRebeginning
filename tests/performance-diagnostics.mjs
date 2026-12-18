@@ -29,6 +29,9 @@ try{
    !draws.shadowCpu||draws.sampleFrame!==report.frames||calls!==report.graphics.drawCalls)
    throw Error('Landscape draw attribution failed '+JSON.stringify({draws,calls,graphics:report.graphics}));
   const timing=report.callbackTiming;
+  for(const name of ['worldMatrices','sceneProjection','mainSubmission'])
+   if(!Number.isFinite(report.cpu[name]?.medianMs))throw Error('Missing render timing '+name);
+  if(!Number.isFinite(report.scene.staticTransforms?.skippedNodes))throw Error('Missing static transform counters');
   if(!Number.isInteger(timing?.ordinaryFrames)||(report.frames>1&&(!timing.tail||!timing.gap))||
      !report.stutters.slowest.every(f=>typeof f.detailedDrawSample==='boolean'))
    throw Error('Missing callback/draw-sample accounting '+JSON.stringify({frames:report.frames,timing}));

@@ -4823,7 +4823,7 @@ function updateChunks(force = false, specificChunks = null, heightBounds = null)
                 continue;
             }
             if(!specificChunks)finishWalkingTerrain(stage);
-            updateChunkDecorations(chunk,chunkX,chunkZ);
+            updateChunkDecorations(chunk,chunkX,chunkZ,heightBounds);
             if(!specificChunks||!stage)updateChunkPhysics(chunkX,chunkZ);
         }
         if(specificChunks)return;
@@ -4927,9 +4927,14 @@ function updateChunkPhysics(cx, cz, geometry = null) {
 
 function updateChunkGeometry(mesh,cx,cz){return TerrainRefresh.update(mesh,cx,cz,TerrainKernel.updateChunkGeometry);}
 
-function updateChunkDecorations(chunk, cx, cz) {
+function updateChunkDecorations(chunk, cx, cz, heightBounds=null) {
     if (!chunk.userData) return;
     BakedStatics.invalidateTerrain(cx*CHUNK_SIZE,cz*CHUNK_SIZE);
+    // Building foundations affect only these quantized height samples.
+    // Unbounded edits and partially streamed chunks use the full refresh.
+    const outside=d=>heightBounds&&(Math.round(d.x*10)<heightBounds.minX*10||
+        Math.round(d.x*10)>heightBounds.maxX*10||Math.round(d.z*10)<heightBounds.minZ*10||
+        Math.round(d.z*10)>heightBounds.maxZ*10);
 
     if (chunk.userData.trees) {
         const trees = chunk.userData.trees;
@@ -4982,12 +4987,18 @@ function updateChunkDecorations(chunk, cx, cz) {
             const tulipBasePosArray=tulips?.geometry.attributes.aWindBase?.array;
 
             let daisyIndex = 0;
-            let tulipIndex = 0;
+            let flowersChanged=false;
             let daisyPetalIndex = 0;
             let tulipPetalIndex = 0;
 
             for (let i = 0; i < dataList.length; i++) {
                 const data = dataList[i];
+                if(outside(data)){
+                    if(data.isTulip)tulipPetalIndex+=data.petalCount;
+                    else{daisyIndex++;daisyPetalIndex+=data.petalCount;}
+                    continue;
+                }
+                flowersChanged=true;
                 const h = getHeight(data.x, data.z);
                 data.h=h;
 
@@ -5053,26 +5064,15 @@ function updateChunkDecorations(chunk, cx, cz) {
                         tulips.setMatrixAt(tulipPetalIndex, petalMatrix);
                         tulipPetalIndex++;
                     }
-                    tulipIndex++;
                 }
             }
-            if (stems && stems.count > 0 && stems.instanceMatrix) {
-                stems.instanceMatrix.needsUpdate = true;
-                if(stems.geometry.attributes.aWindBase)stems.geometry.attributes.aWindBase.needsUpdate=true;
+            if(flowersChanged)for(const mesh of [stems,centers,petals,tulips]){
+                if(!mesh?.count)continue;
+                mesh.instanceMatrix.needsUpdate=true;
+                const wind=mesh.geometry.attributes.aWindBase;
+                if(wind)wind.needsUpdate=true;
+                setFlowerBounds(mesh,dataList);
             }
-            if (centers && centers.count > 0 && centers.instanceMatrix) {
-                centers.instanceMatrix.needsUpdate = true;
-                if(centers.geometry.attributes.aWindBase)centers.geometry.attributes.aWindBase.needsUpdate=true;
-            }
-            if (petals && petals.count > 0 && petals.instanceMatrix) {
-                petals.instanceMatrix.needsUpdate = true;
-                if(petals.geometry.attributes.aWindBase)petals.geometry.attributes.aWindBase.needsUpdate=true;
-            }
-            if (tulips && tulips.count > 0 && tulips.instanceMatrix) {
-                tulips.instanceMatrix.needsUpdate = true;
-                if(tulips.geometry.attributes.aWindBase)tulips.geometry.attributes.aWindBase.needsUpdate=true;
-            }
-            for(const mesh of [stems,centers,petals,tulips])if(mesh)setFlowerBounds(mesh,dataList);
         } else if (Array.isArray(flowers)) {
             // Fallback for old save games / structure (if any remain)
             for (let i = flowers.length - 1; i >= 0; i--) {
@@ -5091,18 +5091,22 @@ function updateChunkDecorations(chunk, cx, cz) {
         const cover=chunk.userData.groundCover, dummy=new THREE.Object3D();
         for (const layer of [cover.grass,cover.stones,cover.bushes]) {
             if(!layer?.mesh)continue;
+            let changed=false;
             for(let i=0;i<layer.data.length;i++) {
-                const d=layer.data[i],h=getHeight(d.x,d.z);
+                const d=layer.data[i];
+                if(outside(d))continue;
+                const h=d.groundHeight=getHeight(d.x,d.z);
+                changed=true;
                 const vegetated=layer===cover.grass||layer===cover.bushes;
                 const visible=h>WATER_LEVEL+(vegetated ? .4 : .15)&&h<(vegetated ? 18 : 34);
                 dummy.position.set(d.x,h+(layer===cover.stones ? .03 : 0),d.z);
                 dummy.rotation.set(d.rx,d.ry,d.rz);
-                dummy.scale.setScalar(visible?d.scale:0);
-                if(vegetated)dummy.scale.y*=d.height;
+                setCoverScale(dummy.scale,d,vegetated,layer===cover.bushes,visible);
                 dummy.updateMatrix();layer.mesh.setMatrixAt(i,dummy.matrix);
                 const base=layer.mesh.geometry.attributes.aWindBase;
                 if(base)base.setY(i,h);
             }
+            if(!changed)continue;
             layer.mesh.instanceMatrix.needsUpdate=true;
             const base=layer.mesh.geometry.attributes.aWindBase;
             if(base)base.needsUpdate=true;
@@ -5127,12 +5131,21 @@ function updateChunkDecorations(chunk, cx, cz) {
 
 }
 
+function setCoverScale(scale,d,vegetated,isBush,visible=true){
+    scale.setScalar(visible?d.scale:0);
+    if(vegetated)scale.y*=d.height;
+    if(vegetated&&!isBush){
+        const spread=[.78,1,1.18,.93][d.variety??1];
+        scale.x*=1.24*spread;scale.z*=1.39/spread;
+    }
+    if(!vegetated){scale.x*=.82+d.tone*.34;scale.y*=.72+d.tone*.28;scale.z*=.84+(1-d.tone)*.3;}
+}
 // The instance transforms use world coordinates while their source geometry is
 // local. Give Three.js a world-space bound so it can omit only offscreen cover.
 function setGroundCoverBounds(mesh,data) {
     let minX=Infinity,minY=Infinity,minZ=Infinity,maxX=-Infinity,maxY=-Infinity,maxZ=-Infinity;
     for(const d of data) {
-        const y=getHeight(d.x,d.z);
+        const y=d.groundHeight??getHeight(d.x,d.z);
         minX=Math.min(minX,d.x);maxX=Math.max(maxX,d.x);
         minY=Math.min(minY,y);maxY=Math.max(maxY,y);
         minZ=Math.min(minZ,d.z);maxZ=Math.max(maxZ,d.z);
@@ -5549,13 +5562,8 @@ function* createGroundCoverSteps(grp,cx,cz,work) {
         const bases=new Float32Array(data.length*3);
         for(const [i,d] of data.entries()){
             if(work&&(i&15)===0&&work.expired())yield;
-            const h=getHeight(d.x,d.z);dummy.position.set(d.x,h+(isGrass?0:.03),d.z);dummy.rotation.set(d.rx,d.ry,d.rz);
-            dummy.scale.setScalar(d.scale);if(isGrass)dummy.scale.y*=d.height;
-            if(isGrass&&!isBush){
-                const spread=[.78,1,1.18,.93][d.variety??1];
-                dummy.scale.x*=1.24*spread;dummy.scale.z*=1.39/spread;
-            }
-            if(!isGrass)dummy.scale.multiply(new THREE.Vector3(.82+d.tone*.34,.72+d.tone*.28,.84+(1-d.tone)*.3));
+            const h=d.groundHeight=getHeight(d.x,d.z);dummy.position.set(d.x,h+(isGrass?0:.03),d.z);dummy.rotation.set(d.rx,d.ry,d.rz);
+            setCoverScale(dummy.scale,d,isGrass,isBush);
             dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
             const tint=new THREE.Color();
             if(isBush)tint.setHSL(.255+(d.moisture??.5)*.065,.43+(d.moisture??.5)*.12,.47+d.tone*.08);
@@ -6181,6 +6189,7 @@ const PathWorker = {
 const SceneIndex=createSceneIndex();
 const CharacterBatches=createCharacterBatches(THREE,state,getSurfaceHeight,()=>CritterManager,Characters.compactPart,Characters.firstPersonPart,SceneIndex);
 const StaticTransforms=createStaticTransforms(SceneIndex);
+state.staticTransformStats=StaticTransforms.stats;
 const LodVisibility=createLodVisibility(THREE,state,SceneIndex,StaticTransforms);
 const RenderView=createRenderView(THREE);
 state.renderViewStats=RenderView.stats;
@@ -11544,9 +11553,11 @@ async function init() {
             if(GrassBatches.enabled||GrassBatches.stats.batches)GrassBatches.update(camera);
             CharacterBatches.update(camera===state.camera,LodVisibility,camera===state.camera?view:null);now=performance.now();BattleProfiler.add('characterBatches',now-previous);previous=now;
             SceneryBatches.update(camera===state.camera,LodVisibility,camera===state.camera?view:null);now=performance.now();BattleProfiler.add('sceneryBatches',now-previous);previous=now;
+            if(view&&camera===state.camera)LodVisibility.hideOffscreenTrees();
             BattleProfiler.add('batching',now-start);
         };
         state.scene.onAfterRender=()=>{
+            LodVisibility.restoreTrees();
             FlowerVisibility.restore();
             FirstPersonGrass.restore();if(GrassBatches.enabled)GrassBatches.restore();
             OverviewDetails.restore();
@@ -13485,8 +13496,10 @@ function animate() {
         const scale=adaptGraphicsBudget(fps,state.graphicsQuality.dynamicScale,
             {quality:state.graphicsQuality,calls,triangles,overview:!state.isFPV&&state.viewScale>45});
         if(Math.abs(scale-state.graphicsQuality.dynamicScale)>.001) {
+            const resizeStart=recordSetup?performance.now():0;
             state.graphicsQuality.dynamicScale=scale;
             state.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,state.graphicsQuality.maxPixelRatio)*scale);
+            if(recordSetup)PerformanceDiagnostics.event('resolutionResize',performance.now()-resizeStart);
         }
         _qualityFrames=0;_qualityWindowStart=frameTime;
     }
@@ -13497,7 +13510,8 @@ function animate() {
         const now = performance.now();
         if (now - _lastFpsTime >= CONFIG.CAMPAGIN.FPS_UPDATE_INTERVAL) {
             const fpsIndicator = document.getElementById('fps-indicator');
-            if(fpsIndicator) fpsIndicator.innerText = `FPS: ${_framesThisSecond}`;
+            const label=`FPS: ${_framesThisSecond}`;
+            if(fpsIndicator&&fpsIndicator.textContent!==label)fpsIndicator.textContent=label;
             _framesThisSecond = 0;
             _lastFpsTime = now;
         }

@@ -133,4 +133,19 @@ console.log('PASS the collected shadow list refreshes on caster motion and remov
     draw();assert.equal(batch.stats.batches,1);
     batch.dispose();assert.equal(first.layers.mask,1);
     console.log('PASS character caches keep LOD history and respond to geometry, mirrors and material changes');
+    const cone=new T.ConeGeometry(.3,1,4);
+    for(const [i,u] of state.units.entries()){
+        u.marker=new T.Mesh(cone,new T.MeshBasicMaterial({color:i?0xff0000:0x00ff00,toneMapped:false}));
+        u.marker.position.y=6;u.mesh.add(u.marker);
+    }
+    draw();
+    const indicators=scene.children.find(n=>n.isInstancedMesh&&n.geometry===cone);
+    assert.equal(indicators.count,2);assert.equal(indicators.material.toneMapped,false);
+    assert.deepEqual([...indicators.instanceColor.array.slice(0,6)],[0,1,0,1,0,0]);
+    state.units[0].marker.material.color.setHex(0x0000ff);
+    state.units[1].marker.visible=false;draw();
+    assert.equal(indicators.count,1);assert.deepEqual([...indicators.instanceColor.array.slice(0,3)],[0,0,1]);
+    state.units[0].marker.position.x=100;draw();assert(!indicators.visible);
+    batch.dispose();assert.equal(state.units[0].marker.layers.mask,1);
+    console.log('PASS faction markers share a draw, retain exact colors and follow visibility changes');
 }

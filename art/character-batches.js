@@ -350,6 +350,12 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 let visible=true;for(let p=u.mesh.parent;p;p=p.parent)if(!p.visible)visible=false;
                 if(!visible)continue;
                 const p=u.mesh.position,dx=p.x-focus.x,dz=p.z-focus.z;
+                // The faction marker sits above the body sphere and can still
+                // be on screen after the rig itself has left the frustum.
+                const marker=u.marker;
+                if(marker?.visible&&marker.parent===u.mesh&&!marker.castShadow&&
+                    marker.material.visible&&marker.layers.mask===1&&(!marker.frustumCulled||frustum.intersectsObject(marker)))
+                    collectMesh(marker,false,true,false,false,false);
                 sphere.center.copy(p);sphere.center.y+=u.isVehicle?4:2;sphere.radius=u.isVehicle?10:3;
                 const inView=frustum.intersectsSphere(sphere);
                 if(!animal&&inView&&u.state!=='dead')stats.visibleUnits++;

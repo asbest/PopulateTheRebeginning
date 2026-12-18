@@ -31,6 +31,8 @@ try{
    .flatMap(a=>Array.from({length:19},(_,i)=>[a,z+(i-9)*.73]));
   for(const [a,b] of probes)getHeight(a,b);
   const old=keys.map(k=>state.terrainColliders.get(k));
+  const layers=keys.flatMap(k=>Object.values(state.chunks[k].userData.groundCover||{}))
+   .filter(layer=>layer?.mesh).map(layer=>({...layer,before:layer.mesh.instanceMatrix.array.slice()}));
   const version=state.navigationVersion,started=performance.now();
   const building=api.createBuilding('hut',x,z,1);
   const ms=performance.now()-started;
@@ -51,7 +53,34 @@ try{
     if(Math.abs(positions.getY(i)-getHeight(xx,zz))>.00001)throw Error('Terrain and height cache diverged');
    }
   }
-  return {ms,colliders:colliders.length,samples:probes.length};
+  let unchanged=0;
+  for(const {mesh,data,before} of layers){
+   const matrix=mesh.instanceMatrix.array;
+   for(const [i,d] of data.entries()){
+    const h=getHeight(d.x,d.z);
+    if(d.groundHeight!==h)throw Error('Stale ground-cover sample');
+    if(Math.abs(d.x-x)<=radius+1.1&&Math.abs(d.z-z)<=radius+1.1)continue;
+    for(let j=16*i;j<16*i+16;j++)if(matrix[j]!==before[j])throw Error('Distant cover changed shape or location');
+    unchanged++;
+   }
+  }
+  if(!unchanged)throw Error('Fixture needs unaffected vegetation');
+  for(const k of keys){
+   const f=state.chunks[k].userData.flowers;
+   if(!f?.stems)continue;
+   let daisy=0,petal=0,tulip=0;
+   for(const d of f.data){
+    const h=getHeight(d.x,d.z);
+    if(h!==d.h)throw Error('Stale flower height');
+    if(!d.isTulip&&f.centers.geometry.attributes.aWindBase.getY(daisy++)!==Math.fround(h))
+     throw Error('Flower center wind base misaligned');
+    for(let i=0;i<d.petalCount;i++){
+     const y=d.isTulip?f.tulips.geometry.attributes.aWindBase.getY(tulip++):f.petals.geometry.attributes.aWindBase.getY(petal++);
+     if(y!==Math.fround(h))throw Error('Petal wind base misaligned');
+    }
+   }
+  }
+  return {ms,colliders:colliders.length,samples:probes.length,unchanged};
  });
  assert.deepEqual(errors,[]);
  console.log('PASS AI construction refreshes four seam colliders, preserves unaffected height samples and matches cold interpolation '+JSON.stringify(result));

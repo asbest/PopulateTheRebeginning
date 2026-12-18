@@ -4,8 +4,20 @@ export function createLodVisibility(T,state,index,transforms){
  const owners=new WeakMap(),chunks=new WeakMap(),cameraFrustum=new T.Frustum(),clip=new T.Matrix4(),sphere=new T.Sphere(),point=new T.Vector3();
  const shadows=[],shadowPool=[],shadowLights=new Map(),stats={enabled:true,visibleChunks:0,skippedChunks:0,rebuiltBounds:0,unsafeChunks:0,shadowFallback:false};let frame=0,unknownShadow=false,ownerRevision=0,groupOwnerRevision=-1,groupList,groupListRevision;
  let groupedLods=[],groupedVisual=[];
+ const skippedTrees=[],hiddenTrees=[];
+ function restoreTrees(){
+  for(const root of hiddenTrees)root.visible=true;
+  hiddenTrees.length=0;
+ }
+ function hideOffscreenTrees(){
+  for(const root of skippedTrees)if(root.visible){
+   hiddenTrees.push(root);root.visible=false;
+  }
+  stats.skippedTreeRoots=hiddenTrees.length;
+ }
  state.lodVisibilityStats=stats;
  function begin(camera,renderer,view){
+  restoreTrees();skippedTrees.length=stats.skippedTreeRoots=0;
   frame++;stats.visibleChunks=stats.skippedChunks=stats.rebuiltBounds=stats.unsafeChunks=0;
   stats.enabled=this.enabled;if(!this.enabled)return;
   if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);cameraFrustum.setFromProjectionMatrix(clip);}
@@ -43,6 +55,16 @@ export function createLodVisibility(T,state,index,transforms){
    if(pose)e.lastPoseFrame=frame;
    if(dirty&&!moving){
     e.box.makeEmpty();e.unsafe=false;
+    // The box includes every child of a visual LOD, even hidden levels.
+    // Only prune complete, static, normally culled tree branches. Other
+    // objects in the same chunk (terrain, flowers, effects) remain live.
+    e.treeRoots=[];
+    for(const node of list.visualLods)if(node.parent===chunk&&node.userData.landscapeKind==='trees'){
+     const branch=index.list(node);
+     if(branch.nodes.every(n=>transforms.has(n)&&!n.isLight&&!n.isSprite&&!n.isLine&&!n.isPoints&&
+        (!n.isLOD||!n.autoUpdate)&&(!n.isMesh||n.frustumCulled&&n.geometry?.attributes.position)))
+      e.treeRoots.push(node);
+    }
     const include=node=>{for(const mesh of index.list(node).meshes){const g=mesh.geometry;if(!g?.attributes.position)continue;
      const m=mesh.material;
      if(mesh.isSkinnedMesh||mesh.morphTargetInfluences||mesh.customDepthMaterial||mesh.customDistanceMaterial||Array.isArray(m)||m?.isShaderMaterial||m?.displacementMap)e.unsafe=true;
@@ -61,6 +83,8 @@ export function createLodVisibility(T,state,index,transforms){
        (tight?main.intersectsBox(e.box):main.intersectsSphere(e.sphere));
    if(usesShadowFrustum)for(let i=0;!e.needed&&i<shadows.length;i++)
     e.needed=tight?shadows[i].intersectsBox(e.box):shadows[i].intersectsSphere(e.sphere);
+   if(tight&&!e.needed&&e.stable&&!usesShadowFrustum&&renderer.shadowMap.type!==T.VSMShadowMap)
+    for(const tree of e.treeRoots)skippedTrees.push(tree);
    if(e.unsafe||moving)stats.unsafeChunks++;
    if(e.needed)stats.visibleChunks++;else stats.skippedChunks++;
   }
@@ -93,7 +117,7 @@ export function createLodVisibility(T,state,index,transforms){
   }
   return skipped;
  }
- return {enabled:true,perspectiveBounds:true,perspectiveReuse:true,stats,begin,visitGroups,shadowFor:light=>shadowLights.get(light),
+ return {enabled:true,perspectiveBounds:true,perspectiveReuse:true,stats,begin,visitGroups,hideOffscreenTrees,restoreTrees,shadowFor:light=>shadowLights.get(light),
   allow(node){const e=owners.get(node);return !this.enabled||!e||!e.chunk.parent||e.needed;},
   allowChunk(chunk){return !this.enabled||chunks.get(chunk)?.needed!==false;},
   castsIntoShadow(mesh){

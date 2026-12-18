@@ -228,6 +228,10 @@ try{
   if(adaptGraphicsBudget(21,1,load)!==1||adaptGraphicsBudget(21,1,load)!==.9)throw Error('Resolution probe did not follow the vegetation budget');
   if(adaptGraphicsBudget(21,.9,load)!==1||quality.adaptationReason!=='resolution-probe-no-gain')
    throw Error('Unhelpful resolution probe did not restore quality');
+  for(let i=0;i<12;i++)if(adaptGraphicsBudget(22,1,load)!==1)
+   throw Error('Unchanged workload repeatedly reallocated the drawing buffer');
+  if(adaptGraphicsBudget(22,1,{...load,overview:false})!==.9)
+   throw Error('A different view must be allowed to probe again');
   const lightLoad={quality:{},calls:160,triangles:90000,overview:false};
   if(adaptGraphicsBudget(23,1,lightLoad)!==.9||adaptGraphicsBudget(28,.9,lightLoad)!==.9||
      lightLoad.quality.adaptationReason!=='resolution-probe-improved')throw Error('Useful resolution probe did not keep its gain');
