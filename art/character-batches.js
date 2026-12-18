@@ -6,7 +6,8 @@ import {createCharacterJoints} from './character-joints.js';
 // bodies, weapon pivots and raycast geometry remain authoritative and intact.
 export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compactPart=node=>node.geometry,firstPersonPart=()=>null,sceneIndex=null){
     const hiddenLayer=31,buckets=new Map(),materials=new Map(),masked=[],masks=[];
-    let records=new WeakMap(),parts=new WeakMap();
+    const parts=new WeakMap(),rigLists=new WeakMap();
+    let records=new WeakMap();
     const writer=createInstanceWriter(T,true);
     const shadowProxy=createCharacterShadowProxy(T,writer);
     const inverse=new T.Matrix4(),matrix=new T.Matrix4(),color=new T.Color(),dummy=new T.Object3D();
@@ -16,7 +17,16 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     const shadowDistances=[],simplifiedCasters=[],partialShadowBatches=[],empty=[];
     const smallDetails=new Set(['Eye','Iris','UpperEyelid','Brow','Earring','NoseBridge','NoseTip','Mouth','BraidBead','Thumb','RitualBeads','MaskEyeSlit']);
     const joints=createCharacterJoints(T,node=>smallDetails.has(node.name),firstPersonPart);
-    const rigLists=new WeakMap(),mergedInFrame=new WeakMap(),lodSelections=new WeakMap();
+    // Both rig traversal paths and joint variants share the same per-part
+    // history. A topology refresh must not reset mesh LOD hysteresis.
+    function partFor(node){
+        let part=parts.get(node);
+        if(!part){
+            part={node,merged:0,selection:null,source:null,lod:null,batch:null,material:null,version:-1};
+            parts.set(node,part);
+        }
+        return part;
+    }
     let collection=0;
     let scene,blob,shadowMap,frame=0,lodPrepared=false,shadowVisibility,focalPixels;
     const stats={parts:0,instances:0,batches:0,farShadows:0,shadowProxyParts:0,visibleUnits:0,simplifiedUnits:0,lodChecksAvoided:0,meshLodParts:0,meshLodSavedTriangles:0,offscreenParts:0,rigidGroups:0,rigidParts:0,lodJointGroups:0,rigListsReused:0,rigListsBuilt:0,poseReuses:0,paletteReuses:0,matrixUploads:0,colorUploads:0,uploadValues:0,ms:0,fallback:false};
@@ -37,12 +47,16 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         }
         return error;
     }
+    function retire(b){
+        b.mesh?.parent?.remove(b.mesh);b.mesh?.dispose();
+        b.mesh=null;b.items.length=b.slots.length=0;b.retired=true;
+    }
     function dispose(){
-        restore();partialShadowBatches.length=0;for(const b of buckets.values())b.mesh?.parent?.remove(b.mesh);
+        restore();partialShadowBatches.length=0;
         shadowProxy.dispose();
-        for(const b of buckets.values())b.mesh?.dispose();
+        for(const b of buckets.values())retire(b);
         for(const m of materials.values())m.dispose();buckets.clear();materials.clear();
-        records=new WeakMap();parts=new WeakMap();
+        records=new WeakMap();
         if(blob){blob.parent?.remove(blob);blob.geometry.dispose();blob.material.dispose();blob=null;}
     }
     function materialKey(m){
@@ -76,7 +90,14 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         return part.isMesh&&!part.isSkinnedMesh&&!part.isInstancedMesh&&m?.type===(healthBar?'MeshBasicMaterial':'MeshStandardMaterial')&&
             !m.transparent&&m.opacity===1&&!m.clippingPlanes?.length&&!part.geometry.morphAttributes.position&&!part.geometry.attributes.tangent&&
             m.onBeforeCompile===T.Material.prototype.onBeforeCompile&&part.name!=='StaffCrystal'&&
-            (part.layers.mask&1)!==0&&part.matrixWorld.determinant()>0;
+            (part.layers.mask&1)!==0&&positiveOrientation(part.matrixWorld);
+    }
+    function positiveOrientation(matrix){
+        const m=matrix.elements;
+        if(m[3]!==0||m[7]!==0||m[11]!==0||m[15]!==1)return matrix.determinant()>0;
+        // Same term order as Matrix4.determinant for an affine transform.
+        return -m[8]*m[5]*m[2]-m[0]*m[9]*m[6]+m[0]*m[5]*m[10]+
+            m[8]*m[1]*m[6]-m[4]*m[1]*m[10]+m[4]*m[9]*m[2]>0;
     }
     function maskPart(part){
         if(part.isMesh&&(part.layers.mask&1)!==0){masked.push(part);masks.push(part.layers.mask);part.layers.set(hiddenLayer);}
@@ -106,7 +127,9 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     }
     function register(unit){
         joints.register(unit);
-        if(sceneIndex)for(const root of [unit.torso,unit.legL,unit.legR,unit.airshipVisual])if(root)rigList(root);
+        if(sceneIndex)for(const root of [unit.torso,unit.legL,unit.legR,unit.airshipVisual])if(root){
+            rigLists.delete(root);rigList(root);
+        }
     }
     function rigList(root){
         const {revision,nodes}=sceneIndex.list(root);
@@ -115,7 +138,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         const entries=[],stack=[];
         for(const node of nodes){
             while(stack.length&&stack.at(-1).node!==node.parent)stack.pop().end=entries.length;
-            const entry={node,end:0};
+            const entry={node,end:0,part:partFor(node),groups:joints.groups(node)};
             entries.push(entry);stack.push(entry);
         }
         while(stack.length)stack.pop().end=entries.length;
@@ -125,7 +148,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     function hiddenDetail(node,detail){
         return detail&&(smallDetails.has(node.name)||detail===2&&node.isLOD&&node.name.startsWith('Blender detail LOD character/'));
     }
-    function collectMesh(node,shadow,healthBar,compact,subpixel,cull){
+    function collectMesh(node,shadow,healthBar,compact,subpixel,cull,part){
         if(node.isLOD){if(!lodPrepared||node.autoUpdate)node.update(state.camera);else stats.lodChecksAvoided++;}
         const canBatch=eligible(node,healthBar);
         const needsShadow=canBatch&&node.castShadow&&shadow&&(!shadowVisibility||shadowVisibility.castsIntoShadow(node));
@@ -135,27 +158,28 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             maskPart(node);stats.offscreenParts++;
         }else if(canBatch){
             let geometry=compact?compactPart(node):node.geometry;
-            const lod=subpixel&&(!shadow||!node.castShadow)?selectPartLod(node,geometry):null;
+            part??=partFor(node);
+            const lod=subpixel&&(!shadow||!node.castShadow)?selectPartLod(part,geometry):null;
             if(lod){
                 geometry=lod.geometry;stats.meshLodParts++;stats.meshLodSavedTriangles+=lod.savedTriangles;
             }
-            lodSelections.set(node,geometry);
-            submit(node,geometry,materialKey(node.material),needsShadow,healthBar);
+            part.selection=geometry;
+            submit(part,geometry,needsShadow,healthBar);
         }else if(!shadow&&node.isMesh)suppressShadow(node);
     }
-    function collectGroups(node,shadow,detail,subpixel,cull){
-        const groups=joints.groups(node);
+    function collectGroups(node,shadow,detail,subpixel,cull,groups){
         if(!groups)return;
         for(const group of groups){
             if(detail&&group.detail)continue;
             const match=joints.eligible(group,node,eligible,shadow,shadowVisibility);
             if(!match)continue;
             const {proxy,casts}=match;
+            if(!group.parts){group.parts=group.members.map(partFor);group.batchPart=partFor(proxy);}
             let selector=0,skip=false;
             for(let i=0;i<group.members.length;i++){
                 const member=group.members[i];
                 if(cull&&!casts&&outsideView(member)){skip=true;break;}
-                if(subpixel&&(!shadow||!member.castShadow)&&selectPartLod(member,member.geometry)){
+                if(subpixel&&(!shadow||!member.castShadow)&&selectPartLod(group.parts[i],member.geometry)){
                     if(!api.lodJoints||i>=15){skip=true;break;}
                     selector|=1<<i;
                 }
@@ -163,15 +187,15 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             const geometry=!skip&&group.variants.get(selector);
             if(!geometry)continue;
             proxy.geometry=geometry;
-            submit(proxy,geometry,materialKey(proxy.material),casts,false,true);
+            submit(group.batchPart,geometry,casts,false,true);
             if(selector)stats.lodJointGroups++;
             for(let i=0;i<group.members.length;i++){
                 const member=group.members[i],lod=(selector&(1<<i))&&group.lods[i];
                 if(lod){stats.meshLodParts++;stats.meshLodSavedTriangles+=lod.savedTriangles;}
                 // Adhere to the same per-source LOD hysteresis even though
                 // this mesh's standalone draw was incorporated into a group.
-                lodSelections.set(member,lod?lod.geometry:member.geometry);
-                mergedInFrame.set(member,collection);
+                group.parts[i].selection=lod?lod.geometry:member.geometry;
+                group.parts[i].merged=collection;
             }
             stats.rigidGroups++;stats.rigidParts+=group.members.length;
         }
@@ -180,46 +204,50 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         if(!node.visible)return;
         if(hiddenDetail(node,detail)){node.traverse(maskPart);return;}
         collectMesh(node,shadow,healthBar,compact,subpixel,cull);
-        if(useJoints&&!compact)collectGroups(node,shadow,detail,subpixel,cull);
-        for(const child of node.children)if(mergedInFrame.get(child)!==collection)
+        if(useJoints&&!compact)collectGroups(node,shadow,detail,subpixel,cull,joints.groups(node));
+        for(const child of node.children)if(parts.get(child)?.merged!==collection)
             collect(child,shadow,false,detail,compact,subpixel,cull,useJoints);
     }
     function collectRig(root,shadow,detail,compact,subpixel,cull,useJoints){
         if(!api.flatRigs||!sceneIndex){collect(root,shadow,false,detail,compact,subpixel,cull,useJoints);return;}
         const entries=rigList(root);
         for(let i=0;i<entries.length;){
-            const {node,end}=entries[i];
-            if(!node.visible||mergedInFrame.get(node)===collection){i=end;continue;}
+            const {node,end,part,groups}=entries[i];
+            if(!node.visible||part.merged===collection){i=end;continue;}
             if(hiddenDetail(node,detail)){
                 for(;i<end;i++)maskPart(entries[i].node);
                 continue;
             }
-            if(node.isMesh||node.isLOD)collectMesh(node,shadow,false,compact,subpixel,cull);
-            if(useJoints&&!compact)collectGroups(node,shadow,detail,subpixel,cull);
+            if(node.isMesh||node.isLOD)collectMesh(node,shadow,false,compact,subpixel,cull,part);
+            if(groups&&useJoints&&!compact)collectGroups(node,shadow,detail,subpixel,cull,groups);
             i++;
         }
     }
-    function selectPartLod(node,geometry){
-        const lod=firstPersonPart(node);
+    function selectPartLod(part,geometry){
+        const {node}=part;
+        if(part.source!==node.geometry){part.source=node.geometry;part.lod=firstPersonPart(node);}
+        const lod=part.lod;
         if(!lod)return null;
         const {center,radius}=geometry.boundingSphere,{camera}=state;
-        const limit=lodSelections.get(node)===lod.geometry ? .7 : .55;
+        const limit=part.selection===lod.geometry ? .7 : .55;
         return characterRenderError(camera.matrixWorldInverse,node.matrixWorld,center,radius,focalPixels,camera.near,lod.error)<=limit?lod:null;
     }
-    function submit(node,geometry,mk,needsShadow,healthBar=false,merged=false){
-        const {castShadow:cast,receiveShadow:receive,renderOrder:order}=node;
+    function submit(part,geometry,needsShadow,healthBar=false,merged=false){
+        const {node}=part;
+        const {castShadow:cast,receiveShadow:receive,renderOrder:order,material}=node;
         // Reuse the resolved batch for a pose change. Keep resident slots
         // and re-resolve on a geometry, material, shadow or ordering change.
-        let b=parts.get(node);
-        if(!b||b.retired||b.geometry!==geometry||b.mk!==mk||b.cast!==cast||b.receive!==receive||b.order!==order){
+        let b=part.batch;
+        if(!b||b.retired||b.geometry!==geometry||part.material!==material||part.version!==material.version||b.cast!==cast||b.receive!==receive||b.order!==order){
+            const mk=materialKey(material);
             const key=geometry.uuid+'|'+mk+'|'+cast+'|'+receive+'|'+order;
             b=buckets.get(key);
             if(!b){
-                b={geometry,mk,material:materials.get(mk),cast,receive,order,healthBar,compact:false,items:[],
+                b={geometry,material:materials.get(mk),cast,receive,order,healthBar,compact:false,items:[],
                     shadowCount:0,slots:[],mesh:null,capacity:0,retired:false};
                 buckets.set(key,b);
             }
-            parts.set(node,b);
+            part.batch=b;part.material=material;part.version=material.version;
         }
         b.compact ||= merged||geometry!==node.geometry;
         const end=b.items.length;
@@ -364,7 +392,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 if(!api.residentSlots)b.slots.length=0;
                 if(b.items.length<(api.warming||b.healthBar||b.compact?1:2)){
                     if(b.items.length&&b.cast&&!b.shadowCount)suppressShadow(b.items[0]);
-                    if(!b.healthBar&&frame-b.used>300&&b.mesh){scene.remove(b.mesh);b.mesh.dispose();b.mesh=null;b.slots.length=0;b.retired=true;buckets.delete(key);}
+                    if(!b.healthBar&&frame-b.used>300&&b.mesh){retire(b);buckets.delete(key);}
                     continue;
                 }
                 if(b.capacity<b.items.length){

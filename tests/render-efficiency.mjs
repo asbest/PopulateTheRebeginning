@@ -4,6 +4,7 @@ import {createInstanceWriter} from '../art/instance-writer.js';
 import {createBoxInstances} from '../art/box-instances.js';
 import {createShadowCache} from '../art/shadow-cache.js';
 import {createSceneIndex} from '../art/scene-index.js';
+import {createCharacterBatches} from '../art/character-batches.js';
 import {copyWindBase,windPhaseUniform,writeWindBase} from '../art/vegetation-wind.js';
 import {characterRenderError,createCharacterRenderLod} from '../art/character-render-lod.js';
 
@@ -101,3 +102,35 @@ updateCandidates([]);assert(sun.shadow.autoUpdate);
 updateCandidates([]);assert(!sun.shadow.autoUpdate);
 assert.equal(scans,priorScans);
 console.log('PASS the collected shadow list refreshes on caster motion and removal without a second traversal');
+
+{
+    const scene=new T.Scene(),camera=new T.PerspectiveCamera(60,1,.1,100);
+    const renderer={capabilities:{isWebGL2:true},domElement:{width:600,height:600},getPixelRatio:()=>1,shadowMap:{enabled:false}};
+    const state={scene,camera,renderer,isFPV:true,selectedUnits:[],units:[],graphicsQuality:{tier:'high'}};
+    const original=new T.BoxGeometry(),alternate=new T.BoxGeometry(),reduced=new T.BoxGeometry();
+    original.computeBoundingSphere();alternate.computeBoundingSphere();
+    const material=new T.MeshStandardMaterial();
+    for(let i=0;i<2;i++){
+        const mesh=new T.Group(),torso=new T.Mesh(original,material);
+        mesh.add(torso);scene.add(mesh);mesh.position.set(i,0,-28);state.units.push({mesh,torso});
+    }
+    let queries=0;
+    const batch=createCharacterBatches(T,state,()=>0,undefined,undefined,node=>{
+        queries++;return node.geometry===original?{geometry:reduced,error:.025,savedTriangles:1}:null;
+    },createSceneIndex());
+    const draw=()=>{scene.updateMatrixWorld();batch.update();assert(!batch.stats.fallback);};
+    draw();assert.equal(batch.stats.meshLodParts,2);
+    for(const unit of state.units)unit.mesh.position.z=-22;
+    draw();assert.equal(queries,2);assert.equal(batch.stats.meshLodParts,2);
+    batch.dispose();draw();assert.equal(batch.stats.meshLodParts,2,'A buffer rebuild must preserve LOD hysteresis');
+    const first=state.units[0].torso;
+    first.geometry=alternate;draw();assert.equal(batch.stats.meshLodParts,1);
+    first.geometry=original;first.scale.x=-1;draw();assert.equal(batch.stats.parts,1);
+    first.scale.x=1;first.material=material.clone();first.material.roughness=.3;
+    for(const unit of state.units)unit.mesh.position.z=-28;
+    draw();assert.equal(batch.stats.batches,2);
+    first.material.roughness=material.roughness;first.material.needsUpdate=true;
+    draw();assert.equal(batch.stats.batches,1);
+    batch.dispose();assert.equal(first.layers.mask,1);
+    console.log('PASS character caches keep LOD history and respond to geometry, mirrors and material changes');
+}
