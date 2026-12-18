@@ -11544,7 +11544,6 @@ async function init() {
             if(GrassBatches.enabled||GrassBatches.stats.batches)GrassBatches.update(camera);
             CharacterBatches.update(camera===state.camera,LodVisibility,camera===state.camera?view:null);now=performance.now();BattleProfiler.add('characterBatches',now-previous);previous=now;
             SceneryBatches.update(camera===state.camera,LodVisibility,camera===state.camera?view:null);now=performance.now();BattleProfiler.add('sceneryBatches',now-previous);previous=now;
-            ShadowCache.update(scene,camera,renderer,SceneIndex);now=performance.now();BattleProfiler.add('shadowCache',now-previous);
             BattleProfiler.add('batching',now-start);
         };
         state.scene.onAfterRender=()=>{
@@ -11567,14 +11566,25 @@ async function init() {
         const profile=setGraphicsTier(tier);
         state.graphicsQuality={tier,coverDensity:profile.cover,maxPixelRatio:profile.pixel,
             dynamicScale:1,lastAdjustment:performance.now(),averageFps:60};
-        state.renderer = new THREE.WebGLRenderer({ antialias: tier!=='low', powerPreference: "high-performance", cacheInstancedBindings:true });
+        state.renderer = new THREE.WebGLRenderer({ antialias: tier!=='low', powerPreference: "high-performance", cacheInstancedBindings:true, collectShadowCasters:true });
         state.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, state.graphicsQuality.maxPixelRatio));
         state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         state.renderer.toneMappingExposure = 0.75;
         state.renderer.setSize(window.innerWidth, window.innerHeight);
         state.renderer.shadowMap.enabled = true;
         state.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-        const bindTreeShadowCache=()=>{TreeShadowCache?.dispose();TreeShadowCache=installTreeShadowCache(THREE,state,state.renderer);};
+        // Inspect the same set of candidates the renderer gathered this frame,
+        // after character shadow layers and instance counts have been applied.
+        const prepareShadows=(scene,camera,renderer,casters)=>{
+            const start=performance.now();
+            ShadowCache.update(scene,camera,renderer,SceneIndex,casters);
+            const elapsed=performance.now()-start;
+            BattleProfiler.add('shadowCache',elapsed);BattleProfiler.add('batching',elapsed);
+        };
+        const bindTreeShadowCache=()=>{
+            TreeShadowCache?.dispose();
+            TreeShadowCache=installTreeShadowCache(THREE,state,state.renderer,prepareShadows);
+        };
         bindTreeShadowCache();
         state.renderer.domElement.addEventListener('webglcontextrestored',bindTreeShadowCache);
         state.renderer.physicallyCorrectLights = true;

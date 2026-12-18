@@ -5,7 +5,8 @@ import {createCharacterJoints} from './character-joints.js';
 // Draw the original, fully animated meshes as instances. The rig, collision
 // bodies, weapon pivots and raycast geometry remain authoritative and intact.
 export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compactPart=node=>node.geometry,firstPersonPart=()=>null,sceneIndex=null){
-    const hiddenLayer=31,buckets=new Map(),materials=new Map(),records=new WeakMap(),parts=new WeakMap(),masked=new Map();
+    const hiddenLayer=31,buckets=new Map(),materials=new Map(),masked=[],masks=[];
+    let records=new WeakMap(),parts=new WeakMap();
     const writer=createInstanceWriter(T,true);
     const shadowProxy=createCharacterShadowProxy(T,writer);
     const inverse=new T.Matrix4(),matrix=new T.Matrix4(),color=new T.Color(),dummy=new T.Object3D();
@@ -23,8 +24,8 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     const api={uploads:writer.stats,residentSlots:true,rigidJoints:true,lodJoints:true,flatRigs:true,register,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,firstPersonCull:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
     const textureKeys=['map','normalMap','roughnessMap','metalnessMap','alphaMap','aoMap','bumpMap','emissiveMap'];
     function restore(){
-        for(const [part,mask]of masked)part.layers.mask=mask;
-        masked.clear();
+        for(let i=masked.length-1;i>=0;i--)masked[i].layers.mask=masks[i];
+        masked.length=masks.length=0;
         for(const part of simplifiedCasters)part.castShadow=true;
         simplifiedCasters.length=0;
     }
@@ -41,11 +42,12 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         shadowProxy.dispose();
         for(const b of buckets.values())b.mesh?.dispose();
         for(const m of materials.values())m.dispose();buckets.clear();materials.clear();
+        records=new WeakMap();parts=new WeakMap();
         if(blob){blob.parent?.remove(blob);blob.geometry.dispose();blob.material.dispose();blob=null;}
     }
     function materialKey(m){
         let r=records.get(m);
-        if(r?.version===m.version&&materials.has(r.key))return r.key;
+        if(r?.version===m.version)return r.key;
         const key=[m.type,...textureKeys.map(k=>m[k]?.uuid||''),m.roughness,m.metalness,m.side,m.vertexColors,
             m.flatShading,m.alphaTest,m.depthTest,m.depthWrite,m.polygonOffset,m.polygonOffsetFactor,m.polygonOffsetUnits,
             m.normalScale?.x,m.normalScale?.y,m.bumpScale,m.aoMapIntensity,m.emissive?.getHex(),m.emissiveIntensity,
@@ -77,7 +79,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             (part.layers.mask&1)!==0&&part.matrixWorld.determinant()>0;
     }
     function maskPart(part){
-        if(part.isMesh&&(part.layers.mask&1)!==0){masked.set(part,part.layers.mask);part.layers.set(hiddenLayer);}
+        if(part.isMesh&&(part.layers.mask&1)!==0){masked.push(part);masks.push(part.layers.mask);part.layers.set(hiddenLayer);}
     }
     function projectedHeight(unit){
         const camera=state.camera,p=unit.mesh.position;
@@ -206,14 +208,19 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     }
     function submit(node,geometry,mk,needsShadow,healthBar=false,merged=false){
         const {castShadow:cast,receiveShadow:receive,renderOrder:order}=node;
-        let part=parts.get(node);
-        if(!part||part.geometry!==geometry||part.mk!==mk||part.cast!==cast||part.receive!==receive||part.order!==order){
-            part={geometry,mk,cast,receive,order,key:geometry.uuid+'|'+mk+'|'+cast+'|'+receive+'|'+order};parts.set(node,part);
+        // Reuse the resolved batch for a pose change. Keep resident slots
+        // and re-resolve on a geometry, material, shadow or ordering change.
+        let b=parts.get(node);
+        if(!b||b.retired||b.geometry!==geometry||b.mk!==mk||b.cast!==cast||b.receive!==receive||b.order!==order){
+            const key=geometry.uuid+'|'+mk+'|'+cast+'|'+receive+'|'+order;
+            b=buckets.get(key);
+            if(!b){
+                b={geometry,mk,material:materials.get(mk),cast,receive,order,healthBar,compact:false,items:[],
+                    shadowCount:0,slots:[],mesh:null,capacity:0,retired:false};
+                buckets.set(key,b);
+            }
+            parts.set(node,b);
         }
-        const key=part.key;
-        let b=buckets.get(key);
-        if(!b){b={geometry,material:materials.get(mk),cast,receive,order,healthBar,compact:false,items:[],
-            shadowCount:0,slots:[],mesh:null,capacity:0};buckets.set(key,b);}
         b.compact ||= merged||geometry!==node.geometry;
         const end=b.items.length;
         if(needsShadow){
@@ -230,14 +237,14 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     }
     function bindShadowPass(map){
         const render=map.render;
-        map.render=function(lights,root,camera){
-            if(root!==scene||shadowMap!==map||!partialShadowBatches.length&&!shadowProxy.active)return render.call(this,lights,root,camera);
+        map.render=function(lights,root,camera,casters){
+            if(root!==scene||shadowMap!==map||!partialShadowBatches.length&&!shadowProxy.active)return render.call(this,lights,root,camera,casters);
             const layers=camera.layers.mask;
             if(shadowProxy.active)camera.layers.enable(CHARACTER_SHADOW_LAYER);
             // The detailed casters occupy the prefix of the same GPU batch.
             // Reuse the uploaded matrices for the shadow pass and restore the full draw count.
             for(const batch of partialShadowBatches)batch.mesh.count=batch.shadowCount;
-            try{return render.call(this,lights,root,camera);}
+            try{return render.call(this,lights,root,camera,casters);}
             finally{
                 camera.layers.mask=layers;
                 for(const batch of partialShadowBatches)batch.mesh.count=batch.items.length;
@@ -357,7 +364,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 if(!api.residentSlots)b.slots.length=0;
                 if(b.items.length<(api.warming||b.healthBar||b.compact?1:2)){
                     if(b.items.length&&b.cast&&!b.shadowCount)suppressShadow(b.items[0]);
-                    if(!b.healthBar&&frame-b.used>300&&b.mesh){scene.remove(b.mesh);b.mesh.dispose();buckets.delete(key);}
+                    if(!b.healthBar&&frame-b.used>300&&b.mesh){scene.remove(b.mesh);b.mesh.dispose();b.mesh=null;b.slots.length=0;b.retired=true;buckets.delete(key);}
                     continue;
                 }
                 if(b.capacity<b.items.length){

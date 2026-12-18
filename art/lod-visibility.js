@@ -11,7 +11,7 @@ export function createLodVisibility(T,state,index,transforms){
   if(!view){clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);cameraFrustum.setFromProjectionMatrix(clip);}
   const main=view?.frustum||cameraFrustum;
   shadows.length=0;shadowLights.clear();unknownShadow=false;
-  if(renderer.shadowMap.enabled)for(const light of index.list(state.scene).lights){
+  if(renderer.shadowMap.enabled)for(const light of index.models(state.scene).lights){
    if(!light.castShadow||!index.visible(light,state.scene))continue;
    if(!light.isDirectionalLight||!light.shadow?.updateMatrices){unknownShadow=true;continue;}
    light.shadow.updateMatrices(light);const c=light.shadow.camera,f=shadowPool[shadows.length]||(shadowPool[shadows.length]=new T.Frustum());

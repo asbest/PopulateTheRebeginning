@@ -2,7 +2,8 @@
 // custom-shader casters retain the normal renderer path. Never lower cadence.
 export function createShadowCache(T){
     let previous=[],current=[],matrices=[],used=0,misses=0,cooldown=0,boundRenderer;
-    const lights=[];
+    const lights=[],lastView=new T.Matrix4();
+    let hasView=false;
     const stats={reused:0,updated:0,bypassed:0};
     function value(v){current.push(v);}
     function matrix(m){
@@ -15,7 +16,7 @@ export function createShadowCache(T){
         value(t.center.x);value(t.center.y);value(t.rotation);value(t.flipY);
     }
     return {stats,enabled:true,
-        update(scene,camera,renderer,index=null){
+        update(scene,camera,renderer,index=null,casters=null){
             if(!renderer.shadowMap.enabled||renderer.getRenderTarget())return;
             if(!this.enabled){scene.traverseVisible(n=>{if(n.isLight&&n.castShadow)n.shadow.autoUpdate=true;});misses=cooldown=0;return;}
             if(boundRenderer!==renderer){
@@ -24,7 +25,15 @@ export function createShadowCache(T){
             }
             // Moving scenes cannot reuse the map. Avoid paying for a graph scan
             // every combat frame; the original full-rate shadow pass remains on.
-            if(cooldown){cooldown--;for(const light of lights)light.shadow.autoUpdate=true;previous.length=0;stats.bypassed++;return;}
+            const moved=hasView&&!lastView.equals(camera.matrixWorld);
+            lastView.copy(camera.matrixWorld);hasView=true;
+            // A different view already guarantees a cache miss. Avoid building a
+            // snapshot of every caster while walking. Re-seed on the first stop.
+            if(cooldown||moved&&index){
+                if(cooldown)cooldown--;
+                for(const light of index?index.models(scene).lights:lights)if(light.castShadow)light.shadow.autoUpdate=true;
+                previous.length=0;stats.bypassed++;return;
+            }
             current.length=0;used=0;let same=matrix(camera.matrixWorld),unsafe=false;
             lights.length=0;
             same=matrix(camera.projectionMatrix)&&same;
@@ -54,7 +63,10 @@ export function createShadowCache(T){
                 };
                 if(Array.isArray(node.material))for(const m of node.material)check(m);else check(node.material);
             };
-            if(index){for(const node of index.visibleNodes(scene))visit(node);}
+            if(index&&casters){
+                for(const light of index.models(scene).lights)if(index.visible(light,scene))visit(light);
+                for(const node of casters)visit(node);
+            }else if(index){for(const node of index.visibleNodes(scene))visit(node);}
             else scene.traverseVisible(visit);
             if(current.length!==previous.length)same=false;
             if(same)for(let i=0;i<current.length;i++)if(current[i]!==previous[i]){same=false;break;}

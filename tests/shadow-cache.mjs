@@ -31,6 +31,32 @@ try{
    checks.push({baseline,cached,difference});
   }
   cache.enabled=false;
+  // Compare actual shadow submissions, including a nested caster outside the
+  // main camera and a layer enabled only while the shadow map is rendering.
+  const parent=new T.Group(),child=box.clone(),offscreen=box.clone(),hidden=box.clone();
+  scene.add(parent);parent.add(child,offscreen,hidden);child.layers.set(27);hidden.visible=false;
+  offscreen.position.set(-5,1,5);
+  const originalShadow=renderer.shadowMap.render,originalDraw=renderer.renderBufferDirect;
+  let submissions=[],candidates;
+  renderer.shadowMap.render=function(lights,root,c,casters){
+   candidates=casters?.map(node=>node.id);
+   const mask=c.layers.mask;c.layers.enable(27);
+   try{return originalShadow.call(this,lights,root,c,casters);}
+   finally{c.layers.mask=mask;}
+  };
+  renderer.renderBufferDirect=function(c,s,g,m,o,group){
+   if(c===sun.shadow.camera)submissions.push(o.id);
+   return originalDraw.call(this,c,s,g,m,o,group);
+  };
+  for(const visible of [true,false,true]){
+   parent.visible=visible;
+   renderer.collectShadowCasters=false;submissions=[];render();const refs=submissions,reference=pixels();
+   renderer.collectShadowCasters=true;submissions=[];render();
+   if(!candidates||candidates.includes(hidden.id)||candidates.includes(child.id)!==visible||
+       candidates.includes(offscreen.id)!==visible||submissions.includes(child.id)!==visible||
+       submissions.join()!==refs.join()||pixels().some((v,i)=>v!==reference[i]))throw Error('Shadow traversal mismatch');
+  }
+  scene.remove(parent);renderer.shadowMap.render=originalShadow;renderer.renderBufferDirect=originalDraw;
   const {installTreeShadowCache}=await import('./art/tree-shadow-cache.js');
   const split=installTreeShadowCache(T,{scene},renderer);split.minCpuMs=0;
   for(let i=0;i<16;i++){

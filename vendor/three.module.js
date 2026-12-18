@@ -18911,7 +18911,7 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
 
 	this.type = PCFShadowMap;
 
-	this.render = function ( lights, scene, camera ) {
+	this.render = function ( lights, scene, camera, casters ) {
 
 		if ( scope.enabled === false ) return;
 		if ( scope.autoUpdate === false && scope.needsUpdate === false ) return;
@@ -19020,7 +19020,19 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
 
 				_frustum = shadow.getFrustum();
 
-				renderObject( scene, camera, shadow.camera, light, this.type );
+				if ( casters && this.type !== VSMShadowMap ) {
+
+					for ( let j = 0; j < casters.length; j ++ ) {
+
+						renderObject( casters[ j ], camera, shadow.camera, light, this.type, true );
+
+					}
+
+				} else {
+
+					renderObject( scene, camera, shadow.camera, light, this.type );
+
+				}
 
 			}
 
@@ -19227,7 +19239,7 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
 
 	}
 
-	function renderObject( object, camera, shadowCamera, light, type ) {
+	function renderObject( object, camera, shadowCamera, light, type, single ) {
 
 		if ( object.visible === false ) return;
 
@@ -19272,6 +19284,8 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
 			}
 
 		}
+
+		if ( single ) return;
 
 		const children = object.children;
 
@@ -23407,6 +23421,7 @@ function WebGLRenderer( parameters ) {
 
 	this.sortObjects = true;
 	this.cacheInstancedBindings = parameters.cacheInstancedBindings === true;
+	this.collectShadowCasters = parameters.collectShadowCasters === true;
 
 	// user-defined clipping
 
@@ -24344,7 +24359,12 @@ function WebGLRenderer( parameters ) {
 
 		renderListStack.push( currentRenderList );
 
-		projectObject( scene, camera, 0, _this.sortObjects );
+		// Opt-in for scenes with stable visibility between projection and
+		// shadows. Each nested render has its own render state and scratch list.
+		const casters = _this.collectShadowCasters && shadowMap.enabled && shadowMap.type !== VSMShadowMap
+			? ( currentRenderState.casters || ( currentRenderState.casters = [] ) ) : null;
+		if ( casters ) casters.length = 0;
+		projectObject( scene, camera, 0, _this.sortObjects, casters );
 
 		currentRenderList.finish();
 
@@ -24360,7 +24380,8 @@ function WebGLRenderer( parameters ) {
 
 		const shadowsArray = currentRenderState.state.shadowsArray;
 
-		shadowMap.render( shadowsArray, scene, camera );
+		shadowMap.render( shadowsArray, scene, camera, casters );
+		if ( casters ) casters.length = 0;
 
 		currentRenderState.setupLights();
 		currentRenderState.setupLightsView( camera );
@@ -24447,9 +24468,13 @@ function WebGLRenderer( parameters ) {
 
 	};
 
-	function projectObject( object, camera, groupOrder, sortObjects ) {
+	function projectObject( object, camera, groupOrder, sortObjects, casters ) {
 
 		if ( object.visible === false ) return;
+
+		// Include off-camera and shadow-only layers. The shadow pass still
+		// applies its own camera layers and each light's frustum in tree order.
+		if ( casters && object.castShadow && ( object.isMesh || object.isLine || object.isPoints ) ) casters.push( object );
 
 		const visible = object.layers.test( camera.layers );
 
@@ -24566,7 +24591,7 @@ function WebGLRenderer( parameters ) {
 
 		for ( let i = 0, l = children.length; i < l; i ++ ) {
 
-			projectObject( children[ i ], camera, groupOrder, sortObjects );
+			projectObject( children[ i ], camera, groupOrder, sortObjects, casters );
 
 		}
 

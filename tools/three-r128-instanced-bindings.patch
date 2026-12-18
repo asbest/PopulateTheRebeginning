@@ -1,5 +1,5 @@
 diff --git a/vendor/three.module.js b/vendor/three.module.js
-index 61f0e6c..aa2f028 100644
+index 61f0e6c..9813c56 100644
 --- a/vendor/three.module.js
 +++ b/vendor/three.module.js
 @@ -13795 +13795 @@ function WebGLBackground( renderer, cubemaps, state, objects, premultipliedAlpha
@@ -96,8 +96,56 @@ index 61f0e6c..aa2f028 100644
 +
 +			}
 +
-@@ -23360,0 +23409 @@ function WebGLRenderer( parameters ) {
+@@ -18866 +18914 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
+-	this.render = function ( lights, scene, camera ) {
++	this.render = function ( lights, scene, camera, casters ) {
+@@ -18975 +19023,13 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
+-				renderObject( scene, camera, shadow.camera, light, this.type );
++				if ( casters && this.type !== VSMShadowMap ) {
++
++					for ( let j = 0; j < casters.length; j ++ ) {
++
++						renderObject( casters[ j ], camera, shadow.camera, light, this.type, true );
++
++					}
++
++				} else {
++
++					renderObject( scene, camera, shadow.camera, light, this.type );
++
++				}
+@@ -19182 +19242 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
+-	function renderObject( object, camera, shadowCamera, light, type ) {
++	function renderObject( object, camera, shadowCamera, light, type, single ) {
+@@ -19227,0 +19288,2 @@ function WebGLShadowMap( _renderer, _objects, _capabilities ) {
++		if ( single ) return;
++
+@@ -23360,0 +23423,2 @@ function WebGLRenderer( parameters ) {
 +	this.cacheInstancedBindings = parameters.cacheInstancedBindings === true;
-@@ -23544 +23593 @@ function WebGLRenderer( parameters ) {
++	this.collectShadowCasters = parameters.collectShadowCasters === true;
+@@ -23544 +23608 @@ function WebGLRenderer( parameters ) {
 -		bindingStates = new WebGLBindingStates( _gl, extensions, attributes, capabilities );
 +		bindingStates = new WebGLBindingStates( _gl, extensions, attributes, capabilities, _this );
+@@ -24298 +24362,6 @@ function WebGLRenderer( parameters ) {
+-		projectObject( scene, camera, 0, _this.sortObjects );
++		// Opt-in for scenes with stable visibility between projection and
++		// shadows. Each nested render has its own render state and scratch list.
++		const casters = _this.collectShadowCasters && shadowMap.enabled && shadowMap.type !== VSMShadowMap
++			? ( currentRenderState.casters || ( currentRenderState.casters = [] ) ) : null;
++		if ( casters ) casters.length = 0;
++		projectObject( scene, camera, 0, _this.sortObjects, casters );
+@@ -24314 +24383,2 @@ function WebGLRenderer( parameters ) {
+-		shadowMap.render( shadowsArray, scene, camera );
++		shadowMap.render( shadowsArray, scene, camera, casters );
++		if ( casters ) casters.length = 0;
+@@ -24401 +24471 @@ function WebGLRenderer( parameters ) {
+-	function projectObject( object, camera, groupOrder, sortObjects ) {
++	function projectObject( object, camera, groupOrder, sortObjects, casters ) {
+@@ -24404,0 +24475,4 @@ function WebGLRenderer( parameters ) {
++		// Include off-camera and shadow-only layers. The shadow pass still
++		// applies its own camera layers and each light's frustum in tree order.
++		if ( casters && object.castShadow && ( object.isMesh || object.isLine || object.isPoints ) ) casters.push( object );
++
+@@ -24520 +24594 @@ function WebGLRenderer( parameters ) {
+-			projectObject( children[ i ], camera, groupOrder, sortObjects );
++			projectObject( children[ i ], camera, groupOrder, sortObjects, casters );

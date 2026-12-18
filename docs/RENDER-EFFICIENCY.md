@@ -30,7 +30,15 @@ are independent of these changes.
 - `art/scene-index.js` shares cached subtree lists across scenery and shadow
   processing. Normal add/remove/clear/reparent operations invalidate affected
   ancestors, while visibility is evaluated live. Unrelated effects do not
-  rebuild static subtree lists.
+  rebuild static subtree lists. The light and LOD lists combine the cached
+  child lists so temporary effects can enter and leave without a full scene scan.
+- The game enables `collectShadowCasters` in the bundled Three.js r128 renderer.
+  Projection gathers shadow candidates in traversal order before filtering by
+  camera layers or view. The cache and each light use the same list, including
+  off-camera casters and the separate character shadow layer. VSM and calls
+  without a list use the original recursive path. The game keeps the visible
+  hierarchy stable between projection and the shadow pass. The reproducible
+  vendor patch lives in `tools/three-r128-instanced-bindings.patch`.
 - `art/hud-cache.js` reuses connected HUD elements and skips unchanged text.
   Frame-level visitor-field objects and temporary living-unit arrays are gone.
 - `art/terrain-refresh.js` compares exact local edits, configuration, noise and

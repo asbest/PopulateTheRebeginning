@@ -36,7 +36,7 @@ export function beginLod(camera,renderer,state,index,visibility=null,view=null){
         demand=perspectiveDemand;
     }
     if(index){
-        const list=index.list(state.scene);
+        const list=index.models(state.scene);
         const visitLod=(lod,approved=false)=>{
             if(lod.autoUpdate)return;
             if(!approved&&visibility&&!visibility.allow(lod)){stats.culled++;return;}
