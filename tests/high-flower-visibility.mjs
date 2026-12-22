@@ -55,13 +55,22 @@ try{
     return {bytes,triangles:flowers.triangles,calls:flowers.calls,
      saved:FlowerVisibility.stats.savedTriangles};
    };
+   // Measure visibility filtering and draw merging independently. Removing
+   // instances can change how many contiguous draws fit into each buffer.
+   const prepare=state.scene.prepareVisibleBatches;
+   state.scene.prepareVisibleBatches=null;
    FlowerVisibility.enabled=false;capture();
    const a=capture();
    FlowerVisibility.enabled=true;
    const b=capture();
+   state.scene.prepareVisibleBatches=prepare;
+   const merged=capture();
+   if(state.visibleBatchStats.errors||b.calls-merged.calls!==state.visibleBatchStats.flowersSaved||
+      b.triangles!==merged.triangles||b.bytes.some((x,i)=>x!==merged.bytes[i]))
+    throw Error('Visible batching changed the frozen frame: '+label);
    let pixelsChanged=0;
    for(let i=0;i<a.bytes.length;i+=4)if(a.bytes[i]!==b.bytes[i]||a.bytes[i+1]!==b.bytes[i+1]||a.bytes[i+2]!==b.bytes[i+2])pixelsChanged++;
-   images.push({label,triangles:[a.triangles,b.triangles],calls:[a.calls,b.calls],saved:[a.saved,b.saved],pixelsChanged});
+   images.push({label,triangles:[a.triangles,b.triangles],calls:[a.calls,b.calls,merged.calls],saved:[a.saved,b.saved],pixelsChanged});
   };
   state.viewScale=65;api.updateCameraZoom();updateCameraPosition();
   const wide=state.camera;
@@ -91,6 +100,7 @@ try{
   return {tier:state.graphicsQuality.tier,images};
  });
  assert.equal(result.tier,'high');
+ assert(result.images.some(view=>view.calls[2]<view.calls[1]),JSON.stringify(result));
  assert(result.images.some(view=>view.triangles[1]<=view.triangles[0]*.8&&view.calls[1]<view.calls[0]),JSON.stringify(result));
  for(const view of result.images){
    assert.equal(view.pixelsChanged,0,JSON.stringify(result));

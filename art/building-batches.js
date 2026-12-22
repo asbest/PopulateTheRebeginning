@@ -227,6 +227,18 @@ export function createBuildingBatches(T,state,budget,index,legacy,warm=()=>Promi
     group.parts.push(r);group.vertices+=r.position.count;group.indices+=r.index?.count||r.position.count;
    }
   }
+  // A settlement often straddles the 40 m grid. Join otherwise isolated
+  // small parts across a cell edge only when the actual pieces are close.
+  const singles=new Map();
+  for(const [key,g] of candidates){
+   if(g.parts.length!==1||g.vertices>512||!g.parts[0].culled)continue;
+   const r=g.parts[0],signature=[r.material.uuid,r.cast,r.receive,r.order,r.layers].join('|');
+   const near=singles.get(signature),m=r.matrix.elements,n=near?.parts[0].matrix.elements;
+   if(near&&near.parts.length<8&&Math.abs(near.cx-g.cx)<=1&&Math.abs(near.cz-g.cz)<=1&&
+      (m[12]-n[12])**2+(m[13]-n[13])**2+(m[14]-n[14])**2<=18**2){
+    near.parts.push(r);near.vertices+=g.vertices;near.indices+=g.indices;candidates.delete(key);
+   }else singles.set(signature,g);
+  }
   for(const [key,g]of groups){const next=candidates.get(key);
    if(!next||next.parts.length!==g.parts.length||next.parts.some((r,i)=>r!==g.parts[i])){discard(g);groups.delete(key);}
   }

@@ -1,6 +1,7 @@
 // Uses the existing MIT-licensed Three.js and SimplexNoise vendor modules.
 import * as T from '../vendor/three.module.js';
 import {createTerrainKernel} from './terrain-kernel.js';
+import {flowerSites} from './flower-sites.js';
 globalThis.window=globalThis;
 // Install the receiver synchronously. With a top-level await here, a slow
 // module load can deliver the first job before onmessage exists and lose it.
@@ -35,6 +36,9 @@ onmessage=async({data:job})=>{
   const arrays={position:geo.attributes.position.array.slice(),normal:geo.attributes.normal.array.slice(),
    color:geo.attributes.color.array.slice(),pattern:geo.attributes.artTerrainPattern.array.slice(),
    foam:water.attributes.foam.array.slice(),depth:water.attributes.depth.array.slice()};
-  postMessage({id:job.id,arrays},Object.values(arrays).map(a=>a.buffer));
+  const {min,max}=geo.boundingBox,{center,radius}=geo.boundingSphere;
+  const flowers=env.flowerColors&&env.flowerCenters?flowerSites(kernel,state.simplex,job.cx,job.cz,
+   env.CHUNK_SIZE,env.WATER_LEVEL,env.flowerColors,env.flowerCenters).next().value:undefined;
+  postMessage({id:job.id,arrays,flowers,bounds:{min,max,center,radius}},Object.values(arrays).map(a=>a.buffer));
  }catch(error){postMessage({id:job.id,error:String(error)});}
 };

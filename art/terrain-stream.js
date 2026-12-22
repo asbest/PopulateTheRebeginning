@@ -19,7 +19,10 @@ export function createTerrainStream({snapshot,version,makeWorker,now=()=>perform
     const arrays=data.arrays,n=job.count;
     if(!arrays||!['position','normal','color','pattern','foam','depth'].every(name=>
      ArrayBuffer.isView(arrays[name])&&arrays[name].length===n*({position:3,normal:3,color:3,pattern:4}[name]||1))){stop('invalid arrays');return;}
-    pending.delete(job.key);ready.set(job.key,data.arrays);stats.completed++;
+    // Missing optional outputs (e.g. cached older worker) use local generation.
+    if(Array.isArray(data.flowers))arrays.flowers=data.flowers;
+    if(data.bounds&&Number.isFinite(data.bounds.radius))arrays.bounds=data.bounds;
+    pending.delete(job.key);ready.set(job.key,arrays);stats.completed++;
     while(ready.size>8)ready.delete(ready.keys().next().value);
     sizes();
    };

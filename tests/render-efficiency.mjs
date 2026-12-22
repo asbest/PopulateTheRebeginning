@@ -5,6 +5,7 @@ import {createBoxInstances} from '../art/box-instances.js';
 import {createShadowCache} from '../art/shadow-cache.js';
 import {createSceneIndex} from '../art/scene-index.js';
 import {createCharacterBatches} from '../art/character-batches.js';
+import {cloneFlowerGeometry,createVisibleBatches} from '../art/visible-batches.js';
 import {copyWindBase,windPhaseUniform,writeWindBase} from '../art/vegetation-wind.js';
 import {characterRenderError,createCharacterRenderLod} from '../art/character-render-lod.js';
 
@@ -148,4 +149,71 @@ console.log('PASS the collected shadow list refreshes on caster motion and remov
     state.units[0].marker.position.x=100;draw();assert(!indicators.visible);
     batch.dispose();assert.equal(state.units[0].marker.layers.mask,1);
     console.log('PASS faction markers share a draw, retain exact colors and follow visibility changes');
+
+    const torso=new T.Group(),leaf=new T.Mesh(original,material),parent=new T.Group();
+    leaf.userData.rigidCharacterPart=true;torso.add(leaf);parent.add(torso);
+    batch.register({torso});
+    assert.notEqual(leaf.updateMatrixWorld,T.Object3D.prototype.updateMatrixWorld);
+    for(let i=0;i<5;i++){
+        parent.rotation.x=i*.4;
+        if(i===2)leaf.position.y=.9;
+        if(i===3)leaf.quaternion.setFromAxisAngle(new T.Vector3(1,0,0),.7);
+        parent.updateMatrixWorld();
+        const local=new T.Matrix4().compose(leaf.position,leaf.quaternion,leaf.scale);
+        assert(leaf.matrixWorld.equals(local.premultiply(torso.matrixWorld)));
+    }
+    const child=new T.Group();leaf.add(child);child.position.x=2;
+    parent.updateMatrixWorld();assert(child.matrixWorld.equals(new T.Matrix4().multiplyMatrices(leaf.matrixWorld,child.matrix)));
+    leaf.remove(child);leaf.matrixAutoUpdate=false;leaf.matrix.makeTranslation(4,5,6);
+    parent.updateMatrixWorld(true);
+    assert(leaf.matrixWorld.equals(new T.Matrix4().multiplyMatrices(torso.matrixWorld,leaf.matrix)));
+    leaf.matrixAutoUpdate=true;parent.add(leaf);parent.updateMatrixWorld();
+    assert(leaf.matrix.equals(new T.Matrix4().compose(leaf.position,leaf.quaternion,leaf.scale)));
+    assert(leaf.matrixWorld.equals(new T.Matrix4().multiplyMatrices(parent.matrixWorld,leaf.matrix)));
+    console.log('PASS rigid parts follow animations, transform edits, children, manual matrices and reparenting');
+}
+
+{
+    const batches=createVisibleBatches(T,{camera,isFPV:true}),renderer={capabilities:{isWebGL2:true}};
+    const material=new T.MeshBasicMaterial({transparent:true,depthWrite:false}),plane=new T.PlaneGeometry();
+    const root=new T.Group();root.userData.landscapeKind='characters';
+    const shadows=Array.from({length:5},(_,i)=>{
+        const object=new T.Mesh(plane,material);root.add(object);object.position.x=i;
+        object.userData.contactShadow=i!==2;
+        return {object,material,geometry:plane,group:null};
+    });
+    root.updateMatrixWorld();
+    const stem=new T.MeshBasicMaterial(),plants=Array.from({length:3},(_,i)=>{
+        const geometry=cloneFlowerGeometry(plane),object=new T.InstancedMesh(geometry,stem,1);
+        geometry.setAttribute('aWindBase',new T.InstancedBufferAttribute(new Float32Array([0,i,0]),3));
+        object.userData.landscapeKind='flowers';
+        object.setMatrixAt(0,new T.Matrix4().makeTranslation(i,0,0));object.setColorAt(0,new T.Color(i/3,0,0));
+        return {object,material:stem,geometry,group:null};
+    });
+    const run=()=>{
+        const list={transparent:shadows.slice(),opaque:plants.slice()};
+        batches.prepare(renderer,camera,list,o=>o.geometry);
+        assert.equal(batches.stats.errors,0);return list;
+    };
+    const {transparent,opaque}=run();
+    assert.equal(transparent.length,3);assert.equal(transparent[1],shadows[2]);
+    assert.equal(transparent[0].object.instanceMatrix.getX(0),1);
+    assert.equal(transparent[2].object.instanceMatrix.array[12],3);
+    assert.equal(opaque.length,1);assert.equal(opaque[0].object.count,3);
+    assert.equal(opaque[0].geometry.attributes.aWindBase.getY(2),2);
+    assert.equal(opaque[0].object.instanceColor.getX(1),Math.fround(1/3));
+    run();assert.equal(batches.stats.flowerUploads,0);
+    const colorVersion=opaque[0].object.instanceColor.version,windVersion=opaque[0].geometry.attributes.aWindBase.version;
+    plants[1].object.setMatrixAt(0,new T.Matrix4().makeTranslation(17,0,0));
+    plants[1].object.instanceMatrix.needsUpdate=true;
+    const updated=run().opaque[0].object;
+    assert.equal(batches.stats.flowerUploads,1);assert.equal(updated.instanceMatrix.array[28],17);
+    assert.deepEqual(updated.instanceMatrix.updateRange,{offset:16,count:16});
+    assert.equal(updated.instanceColor.version,colorVersion);
+    assert.equal(updated.geometry.attributes.aWindBase.version,windVersion);
+    plants[1].geometry.attributes.position.needsUpdate=true;
+    assert.equal(run().opaque.length,3);
+    renderer.capabilities.isWebGL2=false;assert.deepEqual(run().transparent,shadows);
+    batches.dispose();
+    console.log('PASS sorted batches preserve intervening draws, wind, colors, partial changes and WebGL fallback');
 }

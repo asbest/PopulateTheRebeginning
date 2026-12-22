@@ -19,7 +19,7 @@ try{
     console.log('PASS All six unit roles have distinct dedicated symbols');
     const colors=await page.evaluate(()=>{
         state.isPaused=true;
-        const originalUnits=state.units;
+        const originalUnits=state.units,originalSelection=state.selectedUnits;
         const colors=gameTestAPI.CONFIG.FACTION_COLORS;
         const units=colors.map((_,faction)=>({id:`icon-color-${faction}`,type:'warrior',faction,state:'idle',hp:100,maxHp:100}));
         state.units=units;
@@ -39,8 +39,24 @@ try{
             // Reused list entries must also update when their unit changes tribe.
             units[2].faction=3;
             verify();
+            state.selectedUnits=[units[0]];
+            gameTestAPI.updateUnitList();
+            state.selectedUnits[0]=units[1];
+            updateUnitListSelection(true);
+            if(units[0].listItem.classList.contains('selected')||!units[1].listItem.classList.contains('selected'))
+                throw Error('In-place selection change was skipped');
+            units[1].maxHp=200;updateUnitListSelection();
+            if(units[1].hpValItem.style.width!=='50%')throw Error('Maximum health change was skipped');
+            units[1].hp=50;updateUnitListSelection();
+            if(units[1].hpValItem.style.width!=='25%')throw Error('Damage did not update roster');
+            const observer=new MutationObserver(()=>{});
+            observer.observe(units[1].listItem,{attributes:true,subtree:true});
+            updateUnitListSelection();updateUnitListSelection(true);
+            if(observer.takeRecords().length)throw Error('Unchanged selection or health rewrote the roster');
+            observer.disconnect();
             return colors.length;
         }finally{
+            state.selectedUnits=originalSelection;
             state.units=originalUnits;
             gameTestAPI.updateUnitList();
         }

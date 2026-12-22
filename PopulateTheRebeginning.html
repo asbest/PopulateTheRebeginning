@@ -729,6 +729,8 @@ import { createVisitStatistics, countProductionVisit } from './art/visit-statist
 import { createSettlementPreparation } from './art/settlement-preparation.js';
 import { createGpuTimer } from './art/gpu-timer.js';
 import { createTerrainKernel } from './art/terrain-kernel.js';
+import { flowerSites,mulberry32 } from './art/flower-sites.js';
+import { cloneFlowerGeometry,createVisibleBatches } from './art/visible-batches.js';
 import { LANDSCAPES, CAMPAIGN_LANDSCAPES, LAVA_LEVELS } from './art/landscape-profiles.js';
 import { createTerrainStream } from './art/terrain-stream.js';
 import { createSceneryBatches } from './art/scenery-batches.js';
@@ -3026,14 +3028,6 @@ function generateUUID() {
     });
 }
 
-function mulberry32(a) {
-    return function() {
-      var t = a += 0x6D2B79F5;
-      t = Math.imul(t ^ t >>> 15, t | 1);
-      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
-    }
-}
 
 // Continuous world-space fields keep groves, open meadows and dry slopes
 // coherent across chunk borders without adding per-frame shader work.
@@ -5621,7 +5615,11 @@ function* createChunkSteps(cx,cz,prepared,deferCollider,work=null) {
         for(const [name,key]of [['position','position'],['normal','normal'],['color','color'],['artTerrainPattern','pattern']]){
             geo.attributes[name].array.set(prepared[key]);geo.attributes[name].needsUpdate=true;
         }
-        geo.computeBoundingBox();geo.computeBoundingSphere();
+        if(prepared.bounds){
+            const {min,max,center,radius}=prepared.bounds;
+            geo.boundingBox=new THREE.Box3(new THREE.Vector3().copy(min),new THREE.Vector3().copy(max));
+            geo.boundingSphere=new THREE.Sphere(new THREE.Vector3().copy(center),radius);
+        }else{geo.computeBoundingBox();geo.computeBoundingSphere();}
         TerrainRefresh.remember(mesh,cx,cz);
     }else updateChunkGeometry(mesh, cx, cz);
 
@@ -5665,76 +5663,17 @@ function* createChunkSteps(cx,cz,prepared,deferCollider,work=null) {
         if((state.treeBurns.get(tree.id)||0)>state.treeTime)charTree(tree);
     }
 
-    // Generate large coherent flower fields
-    const spacing = 0.68;
-    const flowerDataList = [];
-    const flowerRandom=mulberry32(((cx*374761393)^(cz*668265263)^0x6d2b79f5)>>>0);
-    for(let x = -CHUNK_SIZE/2; x < CHUNK_SIZE/2; x += spacing) {
-        if(work?.expired())yield;
-        for(let z = -CHUNK_SIZE/2; z < CHUNK_SIZE/2; z += spacing) {
-            // Use simplex noise to determine if this spot is part of a flower field
-            const worldX = x + offX;
-            const worldZ = z + offZ;
-
-            // Generate field mask (low frequency for large fields)
-            const fieldNoise = state.simplex.noise2D(worldX * 0.03, worldZ * 0.03);
-
-            // A broad, coherent mask places several meadow pockets across each grassy slope.
-            if(fieldNoise > 0.28) {
-                // Flower meadows need an open canopy and enough moisture.
-                const opening=landscapeOpening(worldX,worldZ),moisture=landscapeMoisture(worldX,worldZ);
-                if(opening<.32||moisture<.18||flowerRandom()>.43+.5*opening)continue;
-
-                // Add some jitter to grid so they don't look perfectly aligned
-                const jx = worldX + (flowerRandom()-0.5) * spacing * 0.8;
-                const jz = worldZ + (flowerRandom()-0.5) * spacing * 0.8;
-
-                const h = getHeight(jx, jz);
-
-                // Only on grassy plains/hills
-                if(h > WATER_LEVEL + 0.5 && h < 11.5) {
-                    // Use another noise layer to determine color patches (coherent colors)
-                    const colorNoise = state.simplex.noise2D(jx * 0.05 + 100, jz * 0.05 + 100);
-                    // Map noise [-1, 1] to array index
-                    const normalizedColor = (colorNoise + 1.0) / 2.0; // 0 to 1
-                    let cIndex = Math.floor(normalizedColor * FlowerPalette.length+(flowerRandom()-.5)*2.4);
-                    cIndex = Math.max(0, Math.min(FlowerPalette.length - 1, cIndex));
-
-                    const scaleFactor = 0.52 + flowerRandom() * 0.95;
-                    const isTulip=flowerRandom()<.34;
-                    const petalCount=isTulip ? (flowerRandom()<.45?4:5) : [5,7,9][Math.floor(flowerRandom()*3)];
-
-                    flowerDataList.push({
-                        x: jx, z: jz, h: h,
-                        scaleFactor: scaleFactor,
-                        cIndex: cIndex,
-                        isTulip,petalCount,
-                        petalWidth:.72+flowerRandom()*.58,
-                        petalLength:.78+flowerRandom()*.56,
-                        centerTone:Math.floor(flowerRandom()*FlowerCenters.length),
-                        rotY: flowerRandom() * Math.PI * 2,
-                        rotZ: (flowerRandom() - 0.5) * 0.4,
-                        rotX: (flowerRandom() - 0.5) * 0.4
-                    });
-                }
-            }
-        }
-    }
-    // Keep dense meadows affordable on mobile without losing the wider flower palette.
-    for(let i=flowerDataList.length-1;i>0;i--){
-        const j=Math.floor(flowerRandom()*(i+1));
-        [flowerDataList[i],flowerDataList[j]]=[flowerDataList[j],flowerDataList[i]];
-    }
-    flowerDataList.length=Math.min(flowerDataList.length,280);
+    const flowerDataList=prepared?.flowers??(yield* flowerSites(TerrainKernel,state.simplex,cx,cz,
+        CHUNK_SIZE,WATER_LEVEL,FlowerPalette.length,FlowerCenters.length,work));
 
     if (flowerDataList.length > 0) {
         const dummy = new THREE.Object3D();
 
-        const stemGeo = (Art.blender.getGeometry('prop/flower/stem','leaf0') || AssetCache.geos.flowerStem).clone();
-        const centerGeo = (Art.blender.getGeometry('prop/flower/center','bronze') || AssetCache.geos.flowerCenter).clone();
-        const petalGeo = (Art.blender.getGeometry('prop/flower/petal','ivory') || AssetCache.geos.flowerPetal).clone();
+        const stemGeo=cloneFlowerGeometry(Art.blender.getGeometry('prop/flower/stem','leaf0')||AssetCache.geos.flowerStem);
+        const centerGeo=cloneFlowerGeometry(Art.blender.getGeometry('prop/flower/center','bronze')||AssetCache.geos.flowerCenter);
+        const petalGeo=cloneFlowerGeometry(Art.blender.getGeometry('prop/flower/petal','ivory')||AssetCache.geos.flowerPetal);
 
-        const tulipPetalGeo = (Art.blender.getGeometry('prop/flower/tulip','faction') || AssetCache.geos.tulipPetal).clone();
+        const tulipPetalGeo=cloneFlowerGeometry(Art.blender.getGeometry('prop/flower/tulip','faction')||AssetCache.geos.tulipPetal);
 
         const numFlowers = flowerDataList.length;
         let numDaisies = 0;
@@ -5885,7 +5824,8 @@ function* createChunkSteps(cx,cz,prepared,deferCollider,work=null) {
     if(grp.userData.palms?.mesh)grp.userData.palms.mesh.userData.landscapeKind='palms';
     for(const tree of grp.userData.trees)tree.mesh.userData.landscapeKind='trees';
     for(const kind of ['stems','centers','petals','tulips']){
-        const mesh=grp.userData.flowers?.[kind];if(mesh)mesh.userData.landscapeKind='flowers';
+        const mesh=grp.userData.flowers?.[kind];
+        if(mesh){mesh.userData.landscapeKind='flowers';mesh.deferInstanceUpload=true;}
     }
     TerrainLod.register(grp,CHUNK_RES);
     StaticTransforms.add(grp);
@@ -6189,6 +6129,7 @@ const PathWorker = {
 const SceneIndex=createSceneIndex();
 const CharacterBatches=createCharacterBatches(THREE,state,getSurfaceHeight,()=>CritterManager,Characters.compactPart,Characters.firstPersonPart,SceneIndex);
 const StaticTransforms=createStaticTransforms(SceneIndex);
+const VisibleBatches=createVisibleBatches(THREE,state);
 state.staticTransformStats=StaticTransforms.stats;
 const LodVisibility=createLodVisibility(THREE,state,SceneIndex,StaticTransforms);
 const RenderView=createRenderView(THREE);
@@ -6221,6 +6162,7 @@ function terrainWorkerSnapshot(cx,cz){
   const heightKeys=new Int32Array(0),heightValues=new Float64Array(0);
   return {CONFIG:{TERRAIN:CONFIG.TERRAIN},COLORS,CHUNK_SIZE,CHUNK_RES,WATER_LEVEL,VISUAL_WATER_LEVEL,
    NOISE_SCALE,HEIGHT_MULTIPLIER,BRIDGE_WIDTH,BRIDGE_HEIGHT,mods,heightKeys,heightValues,
+   flowerColors:FlowerPalette.length,flowerCenters:FlowerCenters.length,
    settings:{biome:state.matchSettings.biome,winter:state.matchSettings.winter,terrainProfile:state.matchSettings.terrainProfile,terrainSeed:state.matchSettings.terrainSeed,liquid:state.matchSettings.liquid},
    noise:state.simplex?.perm?{perm:state.simplex.perm,permMod12:state.simplex.permMod12}:null};
 }
@@ -7954,8 +7896,8 @@ function cachedCombatLineClear(unit,target){
 const PreacherConversion=createPreacherConversion(THREE,state,{getFactionColor,combatRange,lineClear:cachedCombatLineClear,isPeaceTime});
 state.preacherConversion=PreacherConversion;
 window.Humanoid = class Humanoid {
-    getSeparationVector() {
-        const push = new THREE.Vector3(0, 0, 0);
+    getSeparationVector(push=new THREE.Vector3()) {
+        push.set(0,0,0);
         const range = 1.5;
         const neighbors = SpatialHash.query(this.mesh.position.x, this.mesh.position.z, range);
         for (const other of neighbors) {
@@ -7971,6 +7913,8 @@ window.Humanoid = class Humanoid {
         return push;
     }
     constructor(faction, type, x, z, id = null) {
+        this._separation=new THREE.Vector3();
+        this._moveDirection=new THREE.Vector3();
         this.id = id || generateUUID();
         this.faction = faction; // 0 = Player, 1 = Enemy
         if(type==='spy')type='preacher'; // Legacy units and airship cargo.
@@ -8406,7 +8350,7 @@ window.Humanoid = class Humanoid {
         }
 
         if(allowed) {
-            const push = this.getSeparationVector(); const targetVelX = (vec.x + push.x) * speed;
+            const push = this.getSeparationVector(this._separation); const targetVelX = (vec.x + push.x) * speed;
             const targetVelZ = (vec.z + push.z) * speed;
             const lerpFactor = 5.0;
 
@@ -8680,9 +8624,9 @@ window.Humanoid = class Humanoid {
 
     update(dt) {
         if (state.network.role !== 'client' && this.state !== 'dead') {
-            for (const [timer, deactivate] of [['shieldTimer',()=>this.setShield(false)],['invisibilityTimer',()=>this.setInvisibility(false)],['phantomTimer',()=>this.die()]]) {
-                if (this[timer] > 0) { this[timer] = Math.max(0, this[timer]-dt); if(this[timer]===0) deactivate(); }
-            }
+            if(this.shieldTimer>0&&(this.shieldTimer=Math.max(0,this.shieldTimer-dt))===0)this.setShield(false);
+            if(this.invisibilityTimer>0&&(this.invisibilityTimer=Math.max(0,this.invisibilityTimer-dt))===0)this.setInvisibility(false);
+            if(this.phantomTimer>0&&(this.phantomTimer=Math.max(0,this.phantomTimer-dt))===0)this.die();
         }
         if(this.state === 'transported') return;
         this.frameDt=dt;
@@ -9072,7 +9016,7 @@ window.Humanoid = class Humanoid {
                 // Move towards
                 const dx = targetPos.x - this.mesh.position.x;
                 const dz = targetPos.z - this.mesh.position.z;
-                const dir = new THREE.Vector3(dx, 0, dz).normalize();
+                const dir = this._moveDirection.set(dx,0,dz).normalize();
 
                 // Slope check
                 const nextH = getHeight(this.mesh.position.x + dir.x, this.mesh.position.z + dir.z);
@@ -9089,7 +9033,7 @@ window.Humanoid = class Humanoid {
                     if (this.type === 'airship' && this.rocketActiveTimer && this.rocketActiveTimer > 0) {
                         speed *= 3.0; // Make airship 200% faster (+200% = 3x total)
                     }
-                    const push = this.getSeparationVector();
+                    const push = this.getSeparationVector(this._separation);
                     if((this.faction!==0||state.matchSettings.liquid==='lava') && !this.aiWaterEscape && state.waterState!=='frozen' &&
                         getHeight(this.mesh.position.x+(dir.x+push.x),this.mesh.position.z+(dir.z+push.z))<safeH)push.set(0,0,0);
                     const targetVelX = (dir.x + push.x) * speed;
@@ -9198,7 +9142,7 @@ window.Humanoid = class Humanoid {
             }
 
             if(true) {
-                const dir = new THREE.Vector3(dx, 0, dz).normalize();
+                const dir = this._moveDirection.set(dx,0,dz).normalize();
 
                 // Slope check
                 const nextH = getHeight(this.mesh.position.x + dir.x, this.mesh.position.z + dir.z);
@@ -9222,7 +9166,7 @@ window.Humanoid = class Humanoid {
                         speed *= 3.0; // Make airship 200% faster (+200% = 3x total)
                     }
                     this.lastMoveSpeed = speed;
-                    const push = this.getSeparationVector();
+                    const push = this.getSeparationVector(this._separation);
                     if((this.faction!==0||state.matchSettings.liquid==='lava') && !this.aiWaterEscape && state.waterState!=='frozen' &&
                         getHeight(this.mesh.position.x+(dir.x+push.x),this.mesh.position.z+(dir.z+push.z))<safeH)push.set(0,0,0);
                     const targetVelX = (dir.x + push.x) * speed;
@@ -10729,6 +10673,8 @@ function unloadSelected() {
 window.unloadSelected = unloadSelected;
 
 function updateUnitList() {
+    shownSelection.length=0;
+    for(const unit of state.selectedUnits)shownSelection.push(unit);
     const list = document.getElementById('unit-list');
 
     // Sort: Shaman first, then Player units, then Enemy units
@@ -10810,6 +10756,7 @@ function updateUnitList() {
         const hpVal = item._hpVal;
         hpVal.style.width = (u.hp / u.maxHp * 100) + '%';
         u._lastHpWidth=hpVal.style.width;
+        u._shownHp=u.hp;u._shownMaxHp=u.maxHp;
         u.listItem = item;
         u.hpValItem = hpVal;
         if(list.children[index]!==item)list.insertBefore(item,list.children[index]||null);
@@ -10851,16 +10798,27 @@ function performBoxSelection(x1, y1, x2, y2, isShift) {
     updateUnitListSelection();
 }
 
-function updateUnitListSelection() {
-    state.units.forEach(u => {
-        if(u.listItem) {
-            const selected=state.selectedUnits.includes(u);
-            if(selected!==u._listSelected){u.listItem.classList.toggle('selected',selected);u._listSelected=selected;}
-
-            if(u.hpValItem) {const width=Math.max(0,(u.hp/u.maxHp*100))+'%';
-                if(width!==u._lastHpWidth){u.hpValItem.style.width=width;u._lastHpWidth=width;}}
-        }
-    });
+const shownSelection=[];
+function syncUnitHealth(u){
+    if(!u.hpValItem||u._shownHp===u.hp&&u._shownMaxHp===u.maxHp)return;
+    u._shownHp=u.hp;u._shownMaxHp=u.maxHp;
+    const width=Math.max(0,u.hp/u.maxHp*100)+'%';
+    if(width!==u._lastHpWidth){u.hpValItem.style.width=width;u._lastHpWidth=width;}
+}
+function updateUnitListSelection(frameOnly=false) {
+    const selected=state.selectedUnits;
+    if(frameOnly===true&&selected.length===shownSelection.length){
+        let i=0;
+        while(i<selected.length&&selected[i]===shownSelection[i])i++;
+        if(i===selected.length)return;
+    }
+    shownSelection.length=0;
+    for(const unit of selected)shownSelection.push(unit);
+    for(const u of state.units)if(u.listItem){
+        const active=selected.includes(u);
+        if(active!==u._listSelected){u.listItem.classList.toggle('selected',active);u._listSelected=active;}
+        if(frameOnly!==true)syncUnitHealth(u);
+    }
 }
 
 const SPELL_NAMES = Object.freeze({
@@ -11535,6 +11493,8 @@ async function init() {
         state.rangeRing.visible = false;
 
         state.scene = new THREE.Scene();
+        VisibleBatches.dispose();
+        state.scene.prepareVisibleBatches=VisibleBatches.prepare;
         StaticTransforms.bind(state.scene);
         state.scene.onBeforeRender=(renderer,scene,camera)=>{
             const start=performance.now();let previous=start,now;
@@ -11557,6 +11517,7 @@ async function init() {
             BattleProfiler.add('batching',now-start);
         };
         state.scene.onAfterRender=()=>{
+            CharacterBatches.restoreRoots();
             LodVisibility.restoreTrees();
             FlowerVisibility.restore();
             FirstPersonGrass.restore();if(GrassBatches.enabled)GrassBatches.restore();
@@ -13184,6 +13145,7 @@ window.toggleCameraView = function() {
 
 window.updateCameraPosition = updateCameraPosition;
 const _fpvForward=new THREE.Vector3(),_fpvRight=new THREE.Vector3(),_fpvUp=new THREE.Vector3();
+const _eyePosition=new THREE.Vector3(),_walkForward=new THREE.Vector3(),_walkRight=new THREE.Vector3(),_walkUp=new THREE.Vector3(0,1,0);
 const _fpvSurfaceCell={ix:-1};
 function ensureFirstPersonGround(x,z) {
     const cx=Math.round(x/CHUNK_SIZE),cz=Math.round(z/CHUNK_SIZE),key=`${cx},${cz}`;
@@ -13234,7 +13196,7 @@ function updateCameraPosition() {
              state.cameraLookAt.copy(u.mesh.position);
              ensureFirstPersonGround(u.mesh.position.x,u.mesh.position.z);
              const headH = firstPersonWarrior?1.32+(u.torso.position.y-.9):(u.isShaman ? 2.1 : 1.4);
-             const pos = u.mesh.position.clone().add(new THREE.Vector3(0, headH, 0));
+             const pos = _eyePosition.copy(u.mesh.position);pos.y+=headH;
 
              const offsetDist = firstPersonWarrior?.08:CONFIG.CAMERA.FPV_OFFSET_DIST;
              state.perspectiveCamera.rotation.set(state.fpvPitch, state.fpvYaw, 0, 'YXZ');
@@ -13537,21 +13499,20 @@ function animate() {
     _inputVector.copy(state.joystickVector).add(state.keyboardVector).clampLength(0, 1);
     const inputVector = _inputVector;
     if(inputVector.lengthSq() > 0.001 && state.selectedUnits.length > 0) {
-         const camDir = new THREE.Vector3();
+         const camDir = _walkForward;
          state.camera.getWorldDirection(camDir);
          camDir.y = 0; camDir.normalize();
-         const camRight = new THREE.Vector3().crossVectors(camDir, new THREE.Vector3(0,1,0)).normalize();
-
-         const moveDir = camDir.clone().multiplyScalar(-inputVector.y)
-            .add(camRight.clone().multiplyScalar(inputVector.x));
+         const camRight = _walkRight.crossVectors(camDir,_walkUp).normalize();
+         const moveDir = camDir.multiplyScalar(-inputVector.y).addScaledVector(camRight,inputVector.x);
          moveDir.normalize();
 
          state.selectedUnits.forEach(u => u.manualMove(moveDir, dt));
     }
 
     if(recordSetup){setupNow=performance.now();BattleProfiler.set('setupWorldInput',setupNow-setupMark);setupMark=setupNow;}
-    const playerBraves = state.units.filter(u => u.faction === 0 && u.type === 'wild').length;
-    const playerHouses = state.buildings.filter(b => b.faction === 0 && b.type === 'hut' && !b.underConstruction).length;
+    let playerBraves=0,playerHouses=0;
+    for(const u of state.units)if(u.faction===0&&u.type==='wild')playerBraves++;
+    for(const b of state.buildings)if(b.faction===0&&b.type==='hut'&&!b.underConstruction)playerHouses++;
     let manaRate = CONFIG.CAMPAGIN.MANA_RATE_DEFAULT + (playerBraves * CONFIG.CAMPAGIN.MANA_RATE_PER_BRAVE) + (playerHouses * CONFIG.CAMPAGIN.MANA_RATE_PER_HOUSE);
     if (state.campaignLevel === 11) {
         // Global Shaman Aura
@@ -13758,7 +13719,11 @@ function animate() {
         }
     });
 
-    let currentAlive=0;for(const unit of state.units)if(unit.state!=='dead')currentAlive++;
+    let currentAlive=0;
+    for(const unit of state.units)if(unit.state!=='dead'){
+        currentAlive++;
+        syncUnitHealth(unit);
+    }
     if(currentAlive !== lastAliveCount) {
         updateUnitList();
         lastAliveCount = currentAlive;
@@ -13813,7 +13778,7 @@ function animate() {
     BattleWork.end();BattleProfiler.add('simulation',performance.now()-simulationStart);
     }
 
-    updateUnitListSelection();
+    updateUnitListSelection(true);
     const renderStart=performance.now();GpuTimer.begin(state.renderer);
     if(PerformanceDiagnostics.running)PerformanceDiagnostics.render(state.renderer,state.scene,state.camera);
     else state.renderer.render(state.scene,state.camera);

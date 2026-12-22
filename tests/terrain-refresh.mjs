@@ -16,6 +16,16 @@ try{
   refresh();if(ground.geometry.attributes.position.version!==version||state.terrainColliders.get(key)!==collider)throw Error('Unchanged mesh/collider rebuilt');
   state.terrainMods.set(`${cx*size+size*3},${cz*size}`,100);state.heightCache.clear();refresh();
   if(ground.geometry.attributes.position.version!==version||state.terrainColliders.get(key)!==collider)throw Error('Distant edit rebuilt this chunk');
+  // Only the normal sample outside the eastern edge depends on this point.
+  const neighbor=`${cx*size+size/2+1},${cz*size}`,priorNeighbor=state.terrainMods.get(neighbor);
+  const normal=ground.geometry.attributes.normal,priorNormal=normal.version;
+  // Simulate the initial GPU allocation even if this chunk is off screen.
+  normal.onUploadCallback();
+  state.terrainMods.set(neighbor,(priorNeighbor||0)+1);state.heightCache.clear();refresh();
+  if(normal.version===priorNormal||state.terrainColliders.get(key)!==collider)throw Error('Border lighting edit rebuilt collision or missed normals');
+  if(normal.updateRange.count<=0||normal.updateRange.count>=normal.array.length)throw Error('Local edit uploaded full normal buffer');
+  if(priorNeighbor===undefined)state.terrainMods.delete(neighbor);else state.terrainMods.set(neighbor,priorNeighbor);
+  state.heightCache.clear();refresh();
   const edit=`${cx*size+size/2},${cz*size}`;
   const priorEdit=state.terrainMods.get(edit);
   state.terrainMods.set(edit,(priorEdit||0)+2);

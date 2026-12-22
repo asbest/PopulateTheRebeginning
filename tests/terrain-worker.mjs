@@ -35,6 +35,7 @@ try{
   const renderer=state.renderer,draw=renderer.render;
   renderer.render=()=>{};
   const {updateChunkGeometry,updateChunkWater,terrainWorkerSnapshot}=gameTestAPI;
+  const {flowerSites}=await import('./art/flower-sites.js');
   // A fresh real manager keeps this protocol test independent of a startup
   // fallback caused by intentionally slow software rendering before the fixture.
   const {createTerrainStream}=await import('./art/terrain-stream.js');
@@ -57,6 +58,12 @@ try{
    const expected={position:geo.attributes.position.array,normal:geo.attributes.normal.array,
     color:geo.attributes.color.array,pattern:geo.attributes.artTerrainPattern.array,
     foam:water.attributes.foam.array,depth:water.attributes.depth.array};
+   const env=terrainWorkerSnapshot(cx,cz);
+   const flowers=flowerSites(gameTestAPI.TerrainKernel,state.simplex,cx,cz,env.CHUNK_SIZE,env.WATER_LEVEL,env.flowerColors,env.flowerCenters).next().value;
+   if(JSON.stringify(flowers)!==JSON.stringify(arrays.flowers))throw Error('Worker flower placement differs: '+biome);
+   if(geo.boundingSphere.radius!==arrays.bounds.radius||!geo.boundingSphere.center.equals(arrays.bounds.center)||
+      !geo.boundingBox.min.equals(arrays.bounds.min)||!geo.boundingBox.max.equals(arrays.bounds.max))
+    throw Error('Worker bounds differ: '+biome);
    for(const name of Object.keys(expected)){
     const a=expected[name],b=arrays[name];if(a.length!==b.length)throw new Error(name+' length');
     for(let i=0;i<a.length;i++)if(a[i]!==b[i])throw new Error(`${biome} ${name}[${i}]: ${a[i]} != ${b[i]}`);

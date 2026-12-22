@@ -33,6 +33,27 @@ function landscapeForest(moisture,opening) {
 }
 const {getBaseHeight,getTerrainMod,getHeight}=createTerrainHeight(env);
 const step=CHUNK_SIZE/CHUNK_RES,stride=CHUNK_RES+1;
+// Three r128 accepts one contiguous span. Include pending changes if another
+// edit arrives before the mesh returns to the camera and uploads its data.
+const trackedUploads=new WeakSet();
+function upload(attribute,first,last){
+    if(last<first)return;
+    if(!trackedUploads.has(attribute)){
+        trackedUploads.add(attribute);
+        const uploaded=attribute.onUploadCallback;
+        // The first allocation transfers the entire array. Subsequent
+        // bufferSubData calls reset the consumed range in Three itself.
+        attribute.onUpload(function(){this.updateRange.count=-1;uploaded.call(this);});
+    }
+    const range=attribute.updateRange;
+    let start=first*attribute.itemSize,end=(last+1)*attribute.itemSize;
+    if(range.count>0){
+        start=Math.min(start,range.offset);
+        end=Math.max(end,range.offset+range.count);
+    }
+    range.offset=start;range.count=end-start;
+    attribute.needsUpdate=true;
+}
 function gridRange(offX,offZ,bounds){
     if(!bounds)return [0,CHUNK_RES,0,CHUNK_RES];
     const x=offX-CHUNK_SIZE/2,z=offZ-CHUNK_SIZE/2;
@@ -69,8 +90,9 @@ function updateChunkWater(wMesh, cx, cz, bounds) {
         }
         foamAttr.setX(i, val);
     }
-    foamAttr.needsUpdate = true;
-    depthAttr.needsUpdate = true;
+    const first=minZ*stride+minX,last=maxZ*stride+maxX;
+    upload(foamAttr,first,last);
+    upload(depthAttr,first,last);
 }
 
 function updateChunkGeometry(mesh, cx, cz, bounds) {
@@ -104,12 +126,16 @@ function updateChunkGeometry(mesh, cx, cz, bounds) {
     };
 
     const [minX,maxX,minZ,maxZ]=gridRange(offX,offZ,bounds);
+    let firstHeight=Infinity,lastHeight=-1;
     for(let z=minZ;z<=maxZ;z++)for(let x=minX;x<=maxX;x++){
          const i=z*stride+x;
          const wx = pos.getX(i) + offX;
          const wz = pos.getZ(i) + offZ;
          let h = getHeight(wx, wz);
-         pos.setY(i, h);
+         if(pos.getY(i)!==Math.fround(h)){
+             firstHeight=Math.min(firstHeight,i);lastHeight=i;
+             pos.setY(i,h);
+         }
          // World-space noise bends material bands without changing terrain physics.
          // The same coordinates on neighboring chunks produce identical colors.
          const broadNoise=state.simplex.noise2D(wx*.065+37,wz*.065-19);
@@ -183,8 +209,11 @@ function updateChunkGeometry(mesh, cx, cz, bounds) {
          colAttr.setXYZ(i, col.r, col.g, col.b);
     }
 
-    pos.needsUpdate = true;
-    colAttr.needsUpdate = true;
+    // Border normals can change while every physical vertex stays fixed.
+    // Only advance the collider's position version for real height edits.
+    upload(pos,firstHeight,lastHeight);
+    const first=minZ*stride+minX,last=maxZ*stride+maxX;
+    upload(colAttr,first,last);
     // Derive normals from the continuous heightfield, including samples just
     // outside chunk borders. Adjacent chunks now share the same edge lighting.
     const normal=geo.attributes.normal;
@@ -207,10 +236,12 @@ function updateChunkGeometry(mesh, cx, cz, bounds) {
         const cavity=Math.max(0,Math.min(1,.5+((left+right+near+far)*.25-h)*.42));
         patternAttr.setW(i,Math.round(cavity*255));
     }
-    normal.needsUpdate = true;
-    patternAttr.needsUpdate = true;
-    geo.computeBoundingBox();
-    geo.computeBoundingSphere();
+    upload(normal,first,last);
+    upload(patternAttr,first,last);
+    if(lastHeight>=0||!geo.boundingBox||!geo.boundingSphere){
+        geo.computeBoundingBox();
+        geo.computeBoundingSphere();
+    }
 }
 
 return {landscapeMoisture,landscapeOpening,landscapeForest,landscapeBlend,

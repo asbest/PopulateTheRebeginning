@@ -1,5 +1,5 @@
 diff --git a/vendor/three.module.js b/vendor/three.module.js
-index 61f0e6c..9813c56 100644
+index 61f0e6c..2bbf46e 100644
 --- a/vendor/three.module.js
 +++ b/vendor/three.module.js
 @@ -13795 +13795 @@ function WebGLBackground( renderer, cubemaps, state, objects, premultipliedAlpha
@@ -134,18 +134,33 @@ index 61f0e6c..9813c56 100644
 +			? ( currentRenderState.casters || ( currentRenderState.casters = [] ) ) : null;
 +		if ( casters ) casters.length = 0;
 +		projectObject( scene, camera, 0, _this.sortObjects, casters );
-@@ -24314 +24383,2 @@ function WebGLRenderer( parameters ) {
+@@ -24307,0 +24377,6 @@ function WebGLRenderer( parameters ) {
++		// Opt-in game batches operate on the already culled and sorted main
++		// pass. Keep the shadow list and nested render targets independent.
++		if ( scene.prepareVisibleBatches && renderListStack.length === 1 && ! _currentRenderTarget && ! camera.isArrayCamera && ! scene.overrideMaterial ) {
++			scene.prepareVisibleBatches( _this, camera, currentRenderList, objects.update );
++		}
++
+@@ -24314 +24389,2 @@ function WebGLRenderer( parameters ) {
 -		shadowMap.render( shadowsArray, scene, camera );
 +		shadowMap.render( shadowsArray, scene, camera, casters );
 +		if ( casters ) casters.length = 0;
-@@ -24401 +24471 @@ function WebGLRenderer( parameters ) {
+@@ -24401 +24477 @@ function WebGLRenderer( parameters ) {
 -	function projectObject( object, camera, groupOrder, sortObjects ) {
 +	function projectObject( object, camera, groupOrder, sortObjects, casters ) {
-@@ -24404,0 +24475,4 @@ function WebGLRenderer( parameters ) {
+@@ -24404,0 +24481,4 @@ function WebGLRenderer( parameters ) {
 +		// Include off-camera and shadow-only layers. The shadow pass still
 +		// applies its own camera layers and each light's frustum in tree order.
 +		if ( casters && object.castShadow && ( object.isMesh || object.isLine || object.isPoints ) ) casters.push( object );
 +
-@@ -24520 +24594 @@ function WebGLRenderer( parameters ) {
+@@ -24484 +24564,3 @@ function WebGLRenderer( parameters ) {
+-					const geometry = objects.update( object );
++					// Optional instanced sources may disappear in the sorted pass.
++					// Upload only those which actually reach renderObject.
++					const geometry = object.isInstancedMesh && object.deferInstanceUpload ? object.geometry : objects.update( object );
+@@ -24520 +24602 @@ function WebGLRenderer( parameters ) {
 -			projectObject( children[ i ], camera, groupOrder, sortObjects );
 +			projectObject( children[ i ], camera, groupOrder, sortObjects, casters );
+@@ -24570,0 +24653,2 @@ function WebGLRenderer( parameters ) {
++		if ( object.isInstancedMesh && object.deferInstanceUpload ) objects.update( object );
++

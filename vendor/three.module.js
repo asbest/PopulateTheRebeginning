@@ -24374,6 +24374,12 @@ function WebGLRenderer( parameters ) {
 
 		}
 
+		// Opt-in game batches operate on the already culled and sorted main
+		// pass. Keep the shadow list and nested render targets independent.
+		if ( scene.prepareVisibleBatches && renderListStack.length === 1 && ! _currentRenderTarget && ! camera.isArrayCamera && ! scene.overrideMaterial ) {
+			scene.prepareVisibleBatches( _this, camera, currentRenderList, objects.update );
+		}
+
 		//
 
 		if ( _clippingEnabled === true ) clipping.beginShadows();
@@ -24555,7 +24561,9 @@ function WebGLRenderer( parameters ) {
 
 					}
 
-					const geometry = objects.update( object );
+					// Optional instanced sources may disappear in the sorted pass.
+					// Upload only those which actually reach renderObject.
+					const geometry = object.isInstancedMesh && object.deferInstanceUpload ? object.geometry : objects.update( object );
 					const material = object.material;
 
 					if ( Array.isArray( material ) ) {
@@ -24641,6 +24649,8 @@ function WebGLRenderer( parameters ) {
 	}
 
 	function renderObject( object, scene, camera, geometry, material, group ) {
+
+		if ( object.isInstancedMesh && object.deferInstanceUpload ) objects.update( object );
 
 		object.onBeforeRender( _this, scene, camera, geometry, material, group );
 

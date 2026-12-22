@@ -78,6 +78,7 @@ export function createFlowerVisibility(T,state,prepare){
         const base=new T.InstancedBufferAttribute(new Float32Array(count*3),3);
         geometry.setAttribute('aWindBase',base);
         const mesh=new T.InstancedMesh(geometry,source.material,count);
+        mesh.deferInstanceUpload=source.deferInstanceUpload;
         mesh.name='Visible flower instances';mesh.userData.landscapeKind='flowers';
         mesh.visible=false;mesh.frustumCulled=false;mesh.matrixAutoUpdate=false;mesh.raycast=()=>{};
         if(source.instanceColor)mesh.instanceColor=new T.InstancedBufferAttribute(new Float32Array(count*3),3);

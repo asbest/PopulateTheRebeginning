@@ -6,7 +6,7 @@ import {createCharacterJoints} from './character-joints.js';
 // bodies, weapon pivots and raycast geometry remain authoritative and intact.
 export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compactPart=node=>node.geometry,firstPersonPart=()=>null,sceneIndex=null){
     const hiddenLayer=31,buckets=new Map(),materials=new Map(),masked=[],masks=[];
-    const parts=new WeakMap(),rigLists=new WeakMap();
+    const parts=new WeakMap(),rigLists=new WeakMap(),hiddenRoots=[];
     let records=new WeakMap();
     const writer=createInstanceWriter(T,true);
     const shadowProxy=createCharacterShadowProxy(T,writer);
@@ -33,7 +33,13 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
     state.characterBatchStats=stats;
     const api={uploads:writer.stats,residentSlots:true,rigidJoints:true,lodJoints:true,flatRigs:true,register,enabled:true,crowdDetail:true,firstPersonBudget:true,firstPersonShadowProxy:true,firstPersonMeshLod:true,firstPersonCull:true,fullShadows:false,warming:false,stats,update,restore,dispose,matrixError,reducePose};
     const textureKeys=['map','normalMap','roughnessMap','metalnessMap','alphaMap','aoMap','bumpMap','emissiveMap'];
+    api.restoreRoots=restoreRoots;
+    function restoreRoots(){
+        for(const root of hiddenRoots)root.visible=true;
+        hiddenRoots.length=0;
+    }
     function restore(){
+        restoreRoots();
         for(let i=masked.length-1;i>=0;i--)masked[i].layers.mask=masks[i];
         masked.length=masks.length=0;
         for(const part of simplifiedCasters)part.castShadow=true;
@@ -125,10 +131,36 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
         partBounds.radius=source.radius*Math.sqrt(m[0]**2+m[1]**2+m[2]**2+m[4]**2+m[5]**2+m[6]**2+m[8]**2+m[9]**2+m[10]**2);
         return !frustum.intersectsSphere(partBounds);
     }
+    // Rigid leaves have fixed local poses under fully animated parents.
+    // Keep the ordinary path for explicit edits, manual matrices and joints.
+    const normalWorld=T.Object3D.prototype.updateMatrixWorld;
+    function rigidWorld(force){
+        const c=this._rigLocal,p=this.position,q=this.quaternion,s=this.scale;
+        if(!this.matrixAutoUpdate||this.children.length||this.matrixWorldNeedsUpdate||
+            c.x!==p.x||c.y!==p.y||c.z!==p.z||c.qx!==q.x||c.qy!==q.y||c.qz!==q.z||c.qw!==q.w||
+            c.sx!==s.x||c.sy!==s.y||c.sz!==s.z){
+            // A manual matrix or temporary child must invalidate the cache.
+            c.x=NaN;
+            normalWorld.call(this,force);
+            if(this.matrixAutoUpdate&&!this.children.length){
+                c.x=p.x;c.y=p.y;c.z=p.z;c.qx=q.x;c.qy=q.y;c.qz=q.z;c.qw=q.w;
+                c.sx=s.x;c.sy=s.y;c.sz=s.z;
+            }
+            return;
+        }
+        // A reparented mesh must also follow its new parent without force.
+        if(this.parent)this.matrixWorld.multiplyMatrices(this.parent.matrixWorld,this.matrix);
+        else this.matrixWorld.copy(this.matrix);
+    }
     function register(unit){
         joints.register(unit);
         if(sceneIndex)for(const root of [unit.torso,unit.legL,unit.legR,unit.airshipVisual])if(root){
-            rigLists.delete(root);rigList(root);
+            rigLists.delete(root);
+            for(const {node} of rigList(root))if(node.userData.rigidCharacterPart&&!node.children.length&&
+                node.updateMatrixWorld===normalWorld&&node.updateMatrix===T.Object3D.prototype.updateMatrix){
+                node._rigLocal={x:NaN,y:NaN,z:NaN,qx:NaN,qy:NaN,qz:NaN,qw:NaN,sx:NaN,sy:NaN,sz:NaN};
+                node.updateMatrixWorld=rigidWorld;
+            }
         }
     }
     function rigList(root){
@@ -142,7 +174,8 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
             entries.push(entry);stack.push(entry);
         }
         while(stack.length)stack.pop().end=entries.length;
-        rigLists.set(root,{revision,entries});stats.rigListsBuilt++;
+        const meshOnly=nodes.every(n=>n.isGroup||n.isLOD||n.isMesh&&n.layers.mask===1||n.type==='Object3D');
+        rigLists.set(root,{revision,entries,meshOnly});stats.rigListsBuilt++;
         return entries;
     }
     function hiddenDetail(node,detail){
@@ -374,7 +407,14 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                 if((!detailed||proxy)&&!inView){
                     // Outside both the view and detailed-shadow range: suppress only
                     // drawing, never the simulation or animation of the original rig.
-                    for(const root of [u.torso,u.legL,u.legR,u.airshipVisual])root?.traverse(maskPart);
+                    for(const root of [u.torso,u.legL,u.legR,u.airshipVisual])if(root?.visible){
+                        // Prune the same off-screen rig that would otherwise be
+                        // masked mesh by mesh. Keep lights and effects live.
+                        const list=prepared&&view&&sceneIndex&&rigLists.get(root);
+                        if(list?.meshOnly&&list.revision===sceneIndex.list(root).revision){
+                            hiddenRoots.push(root);root.visible=false;
+                        }else root.traverse(maskPart);
+                    }
                     continue;
                 }
                 if(detail||compact)stats.simplifiedUnits++;
@@ -443,6 +483,7 @@ export function createCharacterBatches(T,state,heightAt,wildlife=()=>null,compac
                     writer.flush(blob);
                 }
             }
+            stats.skippedRigRoots=hiddenRoots.length;
             stats.shadowProxyParts=shadowProxy.finish();
             stats.farShadows=shadows;stats.matrixUploads=writer.stats.matrixUploads;stats.colorUploads=writer.stats.colorUploads;stats.uploadValues=writer.stats.values;state.raycaster?.layers.enable(hiddenLayer);
         }catch(error){

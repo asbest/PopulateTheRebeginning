@@ -78,6 +78,7 @@ export function createPerformanceDiagnostics({state,profiler,gpu,pause,resume,te
                 modelLod:state.modelLodStats?{...state.modelLodStats}:null,
                 renderView:state.renderViewStats?{...state.renderViewStats}:null,
                 staticTransforms:state.staticTransformStats?{...state.staticTransformStats}:null,
+                visibleBatches:state.visibleBatchStats?{...state.visibleBatchStats}:null,
                 lodVisibility:state.lodVisibilityStats?{...state.lodVisibilityStats}:null},
             environment:{userAgent:navigator.userAgent,cores:navigator.hardwareConcurrency||null,memoryGB:navigator.deviceMemory||null,webgl2:!!renderer.capabilities.isWebGL2,adapter},
             notes:['CPU render includes batching and renderRest (renderer traversal, submission and driver work); neither measures GPU execution time.','AI, units and buildings are parts of simulation; batching is part of rendering. Do not add overlapping timings.','staticShadows, modelLod, buildingBatches, terrainLod, overviewDetails, characterBatches, sceneryBatches and shadowCache subdivide batching; do not add them to batching or render.','Normal gameplay only; paused/hidden frames end the recording. No automatic bottleneck diagnosis is inferred from FPS alone.',
