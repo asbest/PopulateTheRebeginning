@@ -1,8 +1,9 @@
 // Browser bridge for the editable Blender source in ./blender/Overhaul.blend.
 // Static meshes share BufferGeometry and PBR textures across every instance.
-import {qualityMaterial,graphicsSettings,useProceduralSurfaces} from './graphics-settings.js';
+import {qualityMaterial,graphicsSettings,useProceduralSurfaces,onGraphicsChange,enableProceduralFallback} from './graphics-settings.js';
 import {MODEL_GROUPS,MODEL_FILES} from './startup-manifest.js';
 import {assetURL} from './asset-urls.js';
+import {loadDeadline} from './load-deadline.js';
 import {fitBarracksTiles} from './roof-profile.js';
 import {optimizeVertexFetch} from './vertex-fetch.js';
 import {makeMeshLod} from './mesh-lod.js';
@@ -13,7 +14,14 @@ export function createBlenderPack(T,loadTexture,resources=null) {
     if (sharedPack) return sharedPack;
     const geometries=new Map(), materials=new Map(),lodGeometries=new Map();
     const models=Object.create(null),loads=new Map(),pendingParents=new WeakMap(),attached=new WeakMap();
-    const surfaces=new Map();
+    const surfaces=new Map(),controllers=new Set(),noModels=Object.freeze({});
+    let generation=0;
+    onGraphicsChange(()=>{
+        if(!graphicsSettings.offline)return;
+        generation++;
+        for(const controller of controllers)controller.abort();
+        loads.clear();
+    });
     const definitions={
         stone:{color:0xe7d6b5,map:'stone',metalness:0,normalScale:.48},
         wood:{color:0xe8d7b9,map:'wood',metalness:0,normalScale:.45},
@@ -85,14 +93,21 @@ export function createBlenderPack(T,loadTexture,resources=null) {
         return geometries.get(cacheKey);
     }
     function attach(parent,key,factionColor=0x387bb7) {
-        const model=models?.[key];
+        if(!MODEL_GROUPS[key]&&!models[key])return false;
+        let requests=pendingParents.get(parent);
+        if(!requests){requests=new Map();pendingParents.set(parent,requests);}
+        let request=requests.get(key);
+        if(!request){request={color:factionColor};requests.set(key,request);}
+        if(useProceduralSurfaces())return false;
+        const model=models[key];
         if(!model){
-            if(!MODEL_GROUPS[key])return false;
-            let requests=pendingParents.get(parent);
-            if(!requests){requests=new Map();pendingParents.set(parent,requests);}
-            if(!requests.has(key)){
-                const request={color:factionColor};requests.set(key,request);
-                ensure(key).then(loaded=>{requests.delete(key);if(loaded)attach(parent,key,request.color);});
+            const epoch=generation;
+            if(request.loading!==epoch){
+                request.loading=epoch;
+                ensure(key).then(loaded=>{
+                    if(request.loading===epoch)request.loading=null;
+                    if(loaded&&epoch===generation)attach(parent,key,request.color);
+                });
             }
             return false;
         }
@@ -128,6 +143,7 @@ export function createBlenderPack(T,loadTexture,resources=null) {
         // stop issuing draw calls. The authored geometry stays available close up.
         const lod=new T.LOD();
         lod.name='Blender detail LOD '+key;
+        lod.userData.remoteGraphicsModel=true;
         lod.addLevel(near,0);
         lod.addLevel(middle,30);
         const distance=key.startsWith('critter/bird/')||key.startsWith('critter/bunny/')
@@ -144,40 +160,64 @@ export function createBlenderPack(T,loadTexture,resources=null) {
         return true;
     }
     function getGeometry(key,kind) {
-        const data=models?.[key]?.[kind];
+        const data=!useProceduralSurfaces()&&models[key]?.[kind];
         return data?geometry(key,kind,data):null;
     }
-    async function readPack(file){
-        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
-        try{
-            const response=await fetch(assetURL(file),{signal:controller.signal});
-            if(!response.ok)throw new Error(`HTTP ${response.status}`);
-            const data=await response.json();
-            if(![1,2].includes(data.version)||!data.models)throw new Error('Unsupported Blender asset version');
-            Object.assign(models,data.models);
-        }finally{clearTimeout(timer);}
+    function loadPack(group,file){
+        if(loads.has(group))return loads.get(group);
+        const controller=new AbortController(),epoch=generation;
+        const stopDeadline=loadDeadline(()=>controller.abort(),group==='startup'||group==='full'?7000:15000);
+        controllers.add(controller);
+        const load=(async()=>{
+            try{
+                const response=await fetch(assetURL(file),{signal:controller.signal});
+                if(!response.ok)throw new Error(`HTTP ${response.status}`);
+                const data=await response.json();
+                if(![1,2].includes(data.version)||!data.models)throw new Error('Unsupported Blender asset version');
+                if(epoch!==generation)return false;
+                if(controller.signal.aborted)throw new Error('Model deadline exceeded');
+                Object.assign(models,data.models);
+                return true;
+            }catch(error){
+                if(epoch===generation){
+                    console.warn('Model detail unavailable; using base meshes',group,error);
+                    enableProceduralFallback();
+                }
+                return false;
+            }finally{
+                stopDeadline();
+                controllers.delete(controller);
+            }
+        })();
+        loads.set(group,load);
+        return load;
     }
-    function loadGroup(group){
-        if(!loads.has(group))loads.set(group,readPack(MODEL_FILES[group]).catch(error=>{loads.delete(group);throw error;}));
-        return loads.get(group);
-    }
-    function loadAll(){
-        if(!loads.has('full'))loads.set('full',readPack('art/blender/mesh-pack.json').catch(error=>{loads.delete('full');throw error;}));
-        return loads.get('full');
-    }
+    const loadGroup=group=>loadPack(group,MODEL_FILES[group]);
+    const loadAll=()=>loadPack('full','art/blender/mesh-pack.json');
     async function ensure(key){
         if(useProceduralSurfaces())return false;
         if(models[key])return true;
         if(!MODEL_GROUPS[key])return false;
-        try{await loadGroup(MODEL_GROUPS[key]);return !!models[key];}
-        catch(error){console.warn('Model detail unavailable; using base mesh',key,error);return false;}
+        return await loadGroup(MODEL_GROUPS[key])&&!useProceduralSurfaces()&&!!models[key];
     }
     function updatePendingFaction(root,color){
         root.traverse(node=>{for(const request of pendingParents.get(node)?.values()||[])request.color=color;});
     }
     const full=new URLSearchParams(location.search).get('assets')==='full';
-    const ready=(useProceduralSurfaces()?Promise.resolve():full?loadAll():loadGroup('startup').catch(()=>loadAll()))
-        .catch(error=>{console.warn('Blender detail pack unavailable; using base meshes',error);});
-    sharedPack={ready,attach,getGeometry,texture,ensure,loadAll,updatePendingFaction,get models(){return models;},geometries,materials};
+    const startup=()=>useProceduralSurfaces()?Promise.resolve(false):full?loadAll():loadGroup('startup');
+    const ready=startup();
+    async function retry(root){
+        const epoch=generation;
+        if(!await startup()||useProceduralSurfaces()||epoch!==generation||!root)return;
+        // Only revisit live nodes. The weak registry does not keep discarded
+        // units/chunks alive and the original meshes and game state stay put.
+        const requests=[];
+        root.traverse(node=>{
+            for(const [key,request] of pendingParents.get(node)||[])requests.push([node,key,request.color]);
+        });
+        for(const [node,key,color] of requests)attach(node,key,color);
+    }
+    sharedPack={ready,retry,attach,getGeometry,texture,ensure,loadAll,updatePendingFaction,
+        get models(){return useProceduralSurfaces()?noModels:models;},geometries,materials};
     return sharedPack;
 }

@@ -16,7 +16,9 @@ export function createTexturePipeline(T,resources){
     const previews=new Map(),entryByTexture=new WeakMap(),queue=[];
     const query=new URLSearchParams(location.search);
     const fullMode=query.get('assets')==='full'||query.get('textures')==='png';
-    let compressed=null;
+    let compressed=null, attempt=0;
+    const cancellations=new Set();
+    function track(cancel){cancellations.add(cancel);return ()=>cancellations.delete(cancel);}
     let configured=false,gpuRenderer=null;
     let gpuVersions=new WeakMap();
     function configure(renderer){
@@ -45,33 +47,38 @@ export function createTexturePipeline(T,resources){
             if(ready)texture.needsUpdate=true;
             return texture;
         };
+        const generation=attempt;
         let resolveReady;
         const ready=new Promise(resolve=>{resolveReady=resolve;});
         pending.add(ready);
         ready.finally(()=>pending.delete(ready));
         let texture;
-        if(!status.enabled){
-            const timer=loadDeadline(()=>{enableProceduralFallback();resolveReady(false);},5000);
-            texture=plain.load(assetURL(url),()=>{timer();resolveReady(true);},undefined,error=>{
-                timer();enableProceduralFallback();resolveReady(false);
-            });
+        let completed=false, stopDeadline=()=>{}, stopOriginal=()=>{}, untrack=()=>{};
+        const compressedPath=status.enabled;
+        if(compressedPath)status.pending++;
+        const finish=success=>{
+            if(completed)return false;
+            completed=true;
+            stopDeadline();stopOriginal();untrack();
+            if(compressedPath)status.pending--;
+            resolveReady(success);
+            return true;
+        };
+        const failed=()=>{
+            if(finish(false)&&generation===attempt)enableProceduralFallback();
+        };
+        untrack=track(()=>finish(false));
+        if(!compressedPath){
+            stopDeadline=loadDeadline(failed,5000);
+            texture=plain.load(assetURL(url),()=>finish(true),undefined,failed);
             readyByTexture.set(texture,ready);
             texturesByURL.set(url,texture);
             return apply(texture);
         }
         const ktxURL=assetURL(url.replace(/\.(png|webp)(?=\?|$)/i,'.ktx2'));
-        status.pending++;
-        let completed=false,fallbackStarted=false,fallbackImage=null,fallbackUserData=null,timeout;
-        const finish=()=>{
-            if(completed)return false;
-            completed=true;
-            timeout?.();
-            status.pending--;
-            resolveReady(true);
-            return true;
-        };
+        let fallbackStarted=false,fallbackImage=null,fallbackUserData=null;
         const restoreFallback=()=>{
-            if(!fallbackImage)return;
+            if(!fallbackImage||generation!==attempt)return;
             fallbackUserData??=texture.userData;
             texture.copy(fallbackImage);
             texture.isCompressedTexture=false;
@@ -81,32 +88,26 @@ export function createTexturePipeline(T,resources){
         const fallback=error=>{
             if(completed||fallbackStarted)return;
             fallbackStarted=true;
-            timeout?.();
+            stopDeadline();
             console.warn('KTX2 texture unavailable; loading original image',ktxURL,error);
             status.fallbacks++;
-            const fallbackTimer=loadDeadline(()=>{if(!completed){completed=true;status.pending--;resolveReady(false);}},15000);
+            stopOriginal=loadDeadline(failed,5000);
             plain.load(assetURL(url),image=>{
-                fallbackTimer();
+                if(completed)return;
                 fallbackImage=image;
                 restoreFallback();
-                finish();
-            },undefined,fallbackError=>{
-                fallbackTimer();
-                enableProceduralFallback();
-                if(!completed){
-                    completed=true;
-                    status.pending--;
-                    resolveReady(false);
-                }
-            });
+                finish(true);
+            },undefined,failed);
         };
         texture=compressed.load(ktxURL,()=>{
+            // A late KTX2 completion can mutate its own texture object, but
+            // never replace an accepted original image or a newer attempt.
             if(fallbackStarted){restoreFallback();return;}
-            if(!finish())return;
+            if(!finish(true))return;
             status.loaded++;
             apply(texture,true);
         },undefined,fallback);
-        timeout=loadDeadline(()=>fallback(new Error('KTX2 decoding timed out')),12000);
+        stopDeadline=loadDeadline(()=>fallback(new Error('KTX2 decoding timed out')),5000);
         readyByTexture.set(texture,ready);
         texturesByURL.set(url,texture);
         return apply(texture);
@@ -132,15 +133,16 @@ export function createTexturePipeline(T,resources){
         const ready=new Promise(resolve=>{resolveReady=resolve;});
         const entry={url,settings,texture,ready,queued:false,high:false,failed:false};
         previews.set(url,entry);entryByTexture.set(texture,entry);readyByTexture.set(texture,ready);pending.add(ready);status.previewPending++;
-        const finish=success=>{if(finished)return;finished=true;timer();status.previewPending--;pending.delete(ready);resolveReady(success);};
+        let timer=()=>{},untrack=()=>{};
+        const finish=success=>{if(finished)return;finished=true;timer();untrack();status.previewPending--;pending.delete(ready);resolveReady(success);};
+        untrack=track(()=>finish(false));
         const fallback=()=>{
             if(finished)return;
             entry.fallbackStarted=true;
             enableProceduralFallback();
-            adopt(texture,procedural(url),settings);
-            finish(true);
+            finish(false);
         };
-        const timer=loadDeadline(fallback,5000);
+        timer=loadDeadline(fallback,5000);
         plain.load(assetURL(preview),image=>{
             if(finished||entry.fallbackStarted)return;
             adopt(texture,image,settings);status.previewLoaded++;finish(true);
@@ -163,10 +165,12 @@ export function createTexturePipeline(T,resources){
             readyByTexture.set(texture,queueWarm(texture));
             return;
         }
+        const generation=attempt;
         const remote=entry.remote||(entry.remote=loadRemote(url,settings));
         remoteFor.set(texture,remote);forward.set(remote,entry);
         const ready=(readyByTexture.get(remote)||Promise.resolve(true)).then(async success=>{
-            if(!success){enableProceduralFallback();return true;}
+            if(generation!==attempt)return false;
+            if(!success){enableProceduralFallback();return false;}
             if(!useProceduralSurfaces()){
                 adopt(texture,remote,settings);texture.userData.procedural=false;
                 // Preview decoding can finish after a building's preparation draw.
@@ -177,7 +181,19 @@ export function createTexturePipeline(T,resources){
         });
         readyByTexture.set(texture,ready);
     }
-    onGraphicsChange(()=>{for(const entry of surfaces.values())refresh(entry);});
+    onGraphicsChange(({retryAssets=false}={})=>{
+        if(graphicsSettings.offline||retryAssets){
+            attempt++;
+            for(const cancel of cancellations)cancel();
+            for(const entry of queue)entry.queued=false;
+            queue.length=0;texturesByURL.clear();previews.clear();
+            for(const entry of surfaces.values()){
+                if(entry.remote)forward.delete(entry.remote);
+                remoteFor.delete(entry.texture);entry.remote=null;
+            }
+        }
+        for(const entry of surfaces.values())refresh(entry);
+    });
     function queueWarm(texture){
         if(!gpuRenderer)return Promise.resolve(true);
         const warm=()=>{warmTexture(texture);return true;};
@@ -197,12 +213,13 @@ export function createTexturePipeline(T,resources){
         if(!entry||entry.high||entry.failed)return;
         if(!deferred)entry.backgroundOnly=false;
         if(entry.upgrade)return entry.upgrade;
+        const generation=attempt;
         entry.upgrade=(async()=>{
-            await entry.ready;
+            if(!await entry.ready||generation!==attempt||useProceduralSurfaces())return;
             const source=loadFull(entry.url,entry.settings);
             if(await readyByTexture.get(source)){
                 const commit=()=>{
-                    if(useProceduralSurfaces())return;
+                    if(generation!==attempt||useProceduralSurfaces())return;
                     adopt(entry.texture,source,entry.settings);
                     // Initialize the actual stable texture object, not a disposable
                     // copy that would force another upload at the first close view.

@@ -103,11 +103,14 @@ export function adaptGraphicsBudget(fps,scale,workload=null){
     }
     return scale;
 }
-export function setGraphicsTier(tier){
+export function setGraphicsTier(tier,{retryAssets=false}={}){
     graphicsSettings.tier=Object.hasOwn(GRAPHICS_PROFILES,tier)?tier:'high';
     graphicsSettings.profile=GRAPHICS_PROFILES[graphicsSettings.tier];
     graphicsSettings.detailScale=1;
+    const retry=retryAssets&&graphicsSettings.offline&&graphicsSettings.tier!=='low'&&
+        location.protocol!=='file:'&&navigator.onLine!==false;
+    if(retry)graphicsSettings.offline=false;
     for(const material of originals.keys())qualityMaterial(material);
-    for(const listener of listeners)listener();
+    for(const listener of listeners)listener({retryAssets:retry});
     return graphicsSettings.profile;
 }

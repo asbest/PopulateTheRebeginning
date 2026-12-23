@@ -713,7 +713,7 @@ window.RAPIER = RAPIERModule;
 import { createArtKit } from './art/art-kit.js';
 import { createCharacters } from './art/characters.js';
 import { createLocomotion } from './art/locomotion.js';
-import {GRAPHICS_PROFILES,GRAPHICS_QUALITY_KEY,graphicsSettings,setGraphicsTier,adaptGraphicsBudget} from './art/graphics-settings.js';
+import {GRAPHICS_PROFILES,GRAPHICS_QUALITY_KEY,graphicsSettings,setGraphicsTier,adaptGraphicsBudget,onGraphicsChange} from './art/graphics-settings.js';
 import { createPreacherConversion } from './art/preacher-conversion.js';
 import { createControlTutorial } from './art/control-tutorial.js';
 import { createTotemFactory } from './art/totem.js';
@@ -1812,7 +1812,7 @@ const coverWindPhase=windPhaseUniform(THREE,window.flowerUniforms.uTime);
 window.setGraphicsQuality=function(tier='high',{persist=true}={}){
     tier=Object.hasOwn(GRAPHICS_PROFILES,tier)?tier:'high';
     const previous=state.graphicsQuality?.tier;
-    const profile=setGraphicsTier(tier);
+    const profile=setGraphicsTier(tier,{retryAssets:persist});
     updateTerrainGraphics(tier);
     if(previous!==tier&&(previous==='low'||tier==='low'))for(const unit of state.units)Characters.applyQuality(unit.mesh);
     state.graphicsQuality={...(state.graphicsQuality||{}),tier,coverDensity:profile.cover,maxPixelRatio:profile.pixel,
@@ -1837,6 +1837,15 @@ window.setGraphicsQuality=function(tier='high',{persist=true}={}){
     }
     return state.graphicsQuality;
 };
+onGraphicsChange(({retryAssets=false}={})=>{
+    if(!state.scene||(!graphicsSettings.offline&&!retryAssets))return;
+    if(retryAssets)void Art.blender.retry(state.scene);
+    state.scene.traverse(node=>{
+        if(node.userData.remoteGraphicsModel)node.visible=!graphicsSettings.offline;
+        if(node.userData.proceduralWhenOffline)node.visible=graphicsSettings.offline;
+    });
+    if(state.renderer)state.renderer.shadowMap.needsUpdate=true;
+});
 window.cycleGraphicsQuality=function(){
     const tiers=['low','medium','high','ultra'];
     const current=state.graphicsQuality?.tier||'high';
@@ -3424,7 +3433,7 @@ const CritterManager = {
         // feet can react independently to takeoff, landing and idle motion.
         let bunnyRig=null;
         if(Art.blender.models?.['critter/bunny/body']) {
-            for(const primitive of [body,head,leftEar,rightEar,frontLeftLeg,frontRightLeg,backLeftLeg,backRightLeg]) primitive.visible=false;
+            for(const primitive of [body,head,leftEar,rightEar,frontLeftLeg,frontRightLeg,backLeftLeg,backRightLeg]) {primitive.visible=false;primitive.userData.proceduralWhenOffline=true;}
             bunnyRig=new THREE.Group();
             bunnyRig.scale.setScalar(bodySize/0.42);
             group.add(bunnyRig);
@@ -3542,13 +3551,13 @@ const CritterManager = {
         for(const [pivot,base,key] of [[leftWingGroup,leftWing,'wingL'],[rightWingGroup,rightWing,'wingR']]) {
             const sculpted=new THREE.Group();sculpted.scale.setScalar(size/0.68);
             if(Art.blender.attach(sculpted,'critter/bird/'+key)) {
-                base.visible=false;
+                base.visible=false;base.userData.proceduralWhenOffline=true;
                 pivot.add(sculpted);
             }
         }
         const tailDetail=new THREE.Group();tailDetail.scale.setScalar(size/0.68);
         if(Art.blender.attach(tailDetail,'critter/bird/tail')) {
-            tail.visible=false;
+            tail.visible=false;tail.userData.proceduralWhenOffline=true;
             group.add(tailDetail);
         }
 
@@ -3558,7 +3567,7 @@ const CritterManager = {
         group.add(birdDetail);
         let headJoint=null,tailJoint=null;
         if(Art.blender.models?.['critter/bird/body']) {
-            body.visible=false;head.visible=false;beak.visible=false;
+            for(const primitive of [body,head,beak]) {primitive.visible=false;primitive.userData.proceduralWhenOffline=true;}
             const bodyDetail=new THREE.Group();bodyDetail.scale.setScalar(size/0.68);
             group.add(bodyDetail);Art.blender.attach(bodyDetail,'critter/bird/body');
             headJoint=new THREE.Group();headJoint.position.set(0,.13*size/.68,.47*size/.68);
@@ -11483,7 +11492,6 @@ async function init() {
     const checkCampaign = window.loadCampaignLevelIfRequested();
     try {
         await showLoadingStatus('Loading textures and base models…');
-        await Art.ready;
 
         state.clock = new THREE.Clock();
         state.cameraLookAt = new THREE.Vector3(0, 0, 0);
@@ -11566,6 +11574,7 @@ async function init() {
         Characters.configureTextures();
         await showLoadingStatus('Loading character models and materials…');
         await Characters.ready;
+        await Art.texturesReady();
         initTerrainResources();
 
         const amb = new THREE.HemisphereLight(0xd6f0ff, 0x8e8862, 0.76);
