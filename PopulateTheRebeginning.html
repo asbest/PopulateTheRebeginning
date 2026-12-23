@@ -358,7 +358,8 @@
         #game-dialog-confirm { background: #805b2d; }
 
     </style>
-    <link rel="stylesheet" href="art/presentation.css">
+    <!-- Presentation is optional. Do not block scripts on a stalled stylesheet. -->
+    <link rel="stylesheet" href="art/presentation.css" media="print" onload="this.media='all'">
 </head>
 <body>
 
@@ -369,12 +370,31 @@
             style="font-size:16px;font-weight:normal;line-height:1.5;min-height:3em;margin:16px 0 0;">
             Loading game resources…
         </p>
+        <button id="startup-retry" type="button" hidden>Retry loading</button>
     </div>
     <div class="donation-container-large">
         <a href="https://www.patreon.com/posts/populate-155676276?utm_medium=clipboard_copy&utm_source=copyLink&utm_campaign=postshare_creator&utm_content=join_link" target="_blank" class="donation-btn-large">Support on Patreon</a>
         <div class="copyright-text">Copyright 2026 AS Consulting</div>
     </div>
 </div>
+
+<script>
+    // This runs even if a required script never arrives. A late successful
+    // startup clears the notice without reloading or touching any save.
+    (() => {
+        const retry=document.getElementById('startup-retry');
+        const status=document.getElementById('loading-status');
+        retry.onclick=()=>location.reload();
+        const timer=setTimeout(()=>{
+            status.textContent='The game files are taking too long to load. Check your connection or retry.';
+            retry.hidden=false;
+        },20000);
+        document.addEventListener('populate:startup',()=>{
+            clearTimeout(timer);
+            retry.hidden=true;
+        },{once:true});
+    })();
+</script>
 
 <div id="game-toast" role="status" aria-live="polite" hidden></div>
 <div id="game-dialog" role="dialog" aria-modal="true" aria-labelledby="game-dialog-title" aria-describedby="game-dialog-message" hidden>
@@ -11407,7 +11427,10 @@ function restoreTerrainNoise() {
 }
 restoreTerrainNoise();
 
-window.onload = () => setTimeout(init, 100);
+// The window load event also waits for optional artwork and other downloads.
+const startGame=()=>setTimeout(init,100);
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',startGame,{once:true});
+else startGame();
 
 window.enemyAIs = [];
 
@@ -11462,6 +11485,7 @@ async function showLoadingStatus(message){
 }
 
 async function init() {
+    document.dispatchEvent(new Event('populate:startup'));
     console.log("Initializing Game...");
 
     // The global counter never delays startup; local/test launches do not count.

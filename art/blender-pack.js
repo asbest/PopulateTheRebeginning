@@ -170,9 +170,16 @@ export function createBlenderPack(T,loadTexture,resources=null) {
         controllers.add(controller);
         const load=(async()=>{
             try{
-                const response=await fetch(assetURL(file),{signal:controller.signal});
-                if(!response.ok)throw new Error(`HTTP ${response.status}`);
-                const data=await response.json();
+                // Abort the request and also release the caller even if a
+                // network or body reader does not settle after cancellation.
+                const aborted=new Promise((_,reject)=>controller.signal.addEventListener('abort',
+                    ()=>reject(new Error('Model load cancelled or timed out')),{once:true}));
+                const download=(async()=>{
+                    const response=await fetch(assetURL(file),{signal:controller.signal});
+                    if(!response.ok)throw new Error(`HTTP ${response.status}`);
+                    return response.json();
+                })();
+                const data=await Promise.race([download,aborted]);
                 if(![1,2].includes(data.version)||!data.models)throw new Error('Unsupported Blender asset version');
                 if(epoch!==generation)return false;
                 if(controller.signal.aborted)throw new Error('Model deadline exceeded');
